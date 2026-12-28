@@ -25,6 +25,10 @@ final class MemesStudioSmokeTests: XCTestCase {
         valid.tap()
         waitLabel(imported,contains:"UI-smoke-reference.mp4")
         // With no actual model assets, production generation stays disabled.
+        let download=app.buttons["Download verified FastWan (9.55 GB, Wi-Fi)"]
+        bringIntoView(download,in:app,downward:true)
+        XCTAssertTrue(download.waitForExistence(timeout:10))
+        XCTAssertFalse(download.isEnabled, "Qwen must pass on the actual phone before installing FastWan")
         let generate=app.buttons["generate-variants"]
         bringIntoView(generate,in:app,downward:true)
         XCTAssertTrue(generate.waitForExistence(timeout:10))

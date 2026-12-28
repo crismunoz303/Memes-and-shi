@@ -11,7 +11,7 @@ public enum WanRuntimeInstaller {
     public static let pinnedResourceManifestSHA256: String? = "d7c4f4bec7dade10c0f9c2b03ce3d330324ef82842e720483b91368c2fcf9b76"
     public static var available: Bool { pinnedDistributionSHA256 != nil && pinnedResourceManifestSHA256 != nil }
     // Set only after the user authorizes a release containing verified public model assets.
-    public static let pinnedReleaseTag: String? = nil
+    public static let pinnedReleaseTag: String? = "native-runtime-verified-staging"
     public static var downloadAvailable: Bool { available && pinnedReleaseTag != nil }
     struct AcquiredFile: Sendable {
         let url: URL

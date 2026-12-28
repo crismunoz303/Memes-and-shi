@@ -352,7 +352,7 @@ struct StudioView: View {
                             .buttonStyle(.bordered).disabled(model.busy)
                         if WanRuntimeInstaller.available {
                             if WanRuntimeInstaller.downloadAvailable {
-                                Button("Download verified FastWan (Wi-Fi)") { model.installWan() }
+                                Button("Download verified FastWan (9.55 GB, Wi-Fi)") { model.installWan() }
                                     .buttonStyle(.bordered).disabled(model.busy || !model.qwenDiagnosticPassed)
                             }
                             Button("Install FastWan from verified archive folder") { chooseWanArchives = true }

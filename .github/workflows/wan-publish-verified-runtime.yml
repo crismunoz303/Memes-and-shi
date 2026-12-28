@@ -1,0 +1,26 @@
+name: Publish user-approved verified model-only FastWan release
+on:
+  push:
+    branches: [native-dual-model]
+    paths: ['.github/workflows/wan-publish-verified-runtime.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wan-runtime-publication
+  cancel-in-progress: false
+jobs:
+  publish-verified-runtime:
+    if: github.repository == 'crismunoz303/Memes-and-shi' && github.ref == 'refs/heads/native-dual-model'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test exact release allowlist and fail-closed verification
+        run: PYTHONPATH=scripts/wan python -m unittest discover -s scripts/wan/tests -p test_publish_verified_runtime.py -v
+      - name: Verify approved draft assets, publish only that release, verify anonymous downloads
+        run: python scripts/wan/publish_verified_runtime.py --publish-user-approved

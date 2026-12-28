@@ -1,0 +1,82 @@
+[
+  {
+    "path": "wan-runtime-00.zip",
+    "size": 735704508,
+    "sha256": "524fdb6b46f54c819b74e226d9f70d6bf2a27fcae2a19d01eb952f0391a690b6"
+  },
+  {
+    "path": "wan-runtime-01.zip",
+    "size": 736420981,
+    "sha256": "43c3f449a418ee21983f3b0fa3d30421d6b594dba1c6808ae6a1f07b0a348d76"
+  },
+  {
+    "path": "wan-runtime-02.zip",
+    "size": 734335735,
+    "sha256": "e3539ef10c1f033cdc9093c5e34bf46e453e8c169647d6c4fd8ce918ec5d02d9"
+  },
+  {
+    "path": "wan-runtime-03.zip",
+    "size": 735819655,
+    "sha256": "03d8bb47d0549de3b458c0c3e7bced191716d3a3f93fba08120a4df3fa04b6f5"
+  },
+  {
+    "path": "wan-runtime-04.zip",
+    "size": 736147619,
+    "sha256": "a962666225c852c08412d77dcb8a44ce37cf299def417671ee7f32830896f6c9"
+  },
+  {
+    "path": "wan-runtime-05.zip",
+    "size": 737105521,
+    "sha256": "277e482ea6a415220c9df0e1e955eda4a769ab583c987f979592d4aeddeaf726"
+  },
+  {
+    "path": "wan-runtime-06.zip",
+    "size": 172469894,
+    "sha256": "982be4d8b6affb351e26e766fc302494391e239ae90342855e05abb56a4a66f3"
+  },
+  {
+    "path": "wan-runtime-07.zip",
+    "size": 690220633,
+    "sha256": "20908b87ade2c182ae2cb1d5d53d6d552158c3dd0bc6027a69d89f90fb002e31"
+  },
+  {
+    "path": "wan-runtime-08.zip",
+    "size": 1378037312,
+    "sha256": "5c64546e1096620bac8315b8d6cf4a270601dcc25a851e8626454998dfd2e3d4"
+  },
+  {
+    "path": "wan-runtime-09.zip",
+    "size": 1008659205,
+    "sha256": "18b16ac6f6fdfb2122b0c88de57b427e1ca5807e5c200d3cb26359e4ae5bc1cc"
+  },
+  {
+    "path": "wan-runtime-10.zip",
+    "size": 1373314753,
+    "sha256": "857d088b2e30ab557173235f978282e765605f72c3d6ad1d92d6872ea58b26d3"
+  },
+  {
+    "path": "wan-runtime-11.zip",
+    "size": 513275153,
+    "sha256": "c29f273cc11fd65a79d70dd9fddffc82e7e4289ec3c3ba8af86ceaf7f749fa63"
+  },
+  {
+    "path": "wan-runtime-12.zip",
+    "size": 8346,
+    "sha256": "2047f0216b5891801357eb0677d938c7e16e0a1277d422f49ef4b571bdf55be4"
+  },
+  {
+    "path": "resource-manifest.json",
+    "size": 52233,
+    "sha256": "d7c4f4bec7dade10c0f9c2b03ce3d330324ef82842e720483b91368c2fcf9b76"
+  },
+  {
+    "path": "wan-runtime-notices.zip",
+    "size": 9143,
+    "sha256": "c9f40db1808e305408fd31eb8c00f6005ae581fe3392811b8fc48a2f898a75cb"
+  },
+  {
+    "path": "distribution-manifest.json",
+    "size": 62059,
+    "sha256": "c4a9681f76db94600568c8e5d20b3ed46479a866ca8ce5052378b2af623bef1f"
+  }
+]
