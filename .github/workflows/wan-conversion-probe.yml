@@ -23,7 +23,22 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install conversion dependencies
-        run: python -m pip install numpy torch diffusers transformers safetensors coremltools requests sentencepiece protobuf
+        run: |
+          set -euxo pipefail
+          # Core ML Tools 9 supports PyTorch 2.7. Latest PyTorch removed the JIT
+          # entry point used by the pinned converter; do not float this version.
+          python -m pip install 'torch==2.7.0' 'coremltools==9.0' 'numpy==1.26.4' 'diffusers==0.36.0' 'transformers==4.57.6' 'huggingface-hub>=0.34,<1.0' safetensors requests sentencepiece protobuf
+          python -m pip check
+          python - <<'PY'
+          import torch, coremltools as ct, diffusers, transformers
+          print(torch.__version__, ct.__version__, diffusers.__version__, transformers.__version__)
+          assert torch.__version__.split('+')[0] == '2.7.0'
+          assert callable(torch.jit.trace)
+          model = torch.jit.trace(torch.nn.Linear(4, 2).eval(), torch.ones(1, 4))
+          assert model(torch.ones(1, 4)).shape == (1, 2)
+          from diffusers.models.transformers.transformer_wan import WanTransformer3DModel
+          PY
+          python -m pip freeze > installed-versions.txt
       - name: Convert real guarded transformer block
         working-directory: upstream
         run: |
@@ -38,5 +53,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wan-real-block00
-          path: upstream/coreml_wan22_5b_480x832_81f/Block00.mlmodelc
+          path: |
+            upstream/coreml_wan22_5b_480x832_81f/Block00.mlmodelc
+            upstream/coreml_wan22_5b_480x832_81f/Block00.convert.json
+            installed-versions.txt
           if-no-files-found: error
