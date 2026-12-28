@@ -8,7 +8,7 @@ struct RenderCheckpoint: Codable, Equatable, Sendable {
     let sourceSHA256: String
     let modelFingerprint: String
     let plans: [SegmentVisualPlan]
-    let seeds: [[UInt32]]
+    var seeds: [[UInt32]]
     var clips: [String: String] = [:]
     var variants: [String: String] = [:]
 
@@ -22,6 +22,17 @@ struct RenderCheckpoint: Codable, Equatable, Sendable {
             }
         }
         return Self(version: Self.currentVersion, sourceSHA256: reference, modelFingerprint: models, plans: plans, seeds: seeds)
+    }
+
+    mutating func resetVariant(_ variant: Int) {
+        var used = Set(seeds.flatMap { $0 })
+        seeds[variant] = plans.map { _ -> UInt32 in
+            var seed: UInt32
+            repeat { seed = UInt32.random(in:0...UInt32.max) } while !used.insert(seed).inserted
+            return seed
+        }
+        variants.removeValue(forKey:String(variant))
+        for plan in plans { clips.removeValue(forKey:"clip-\(variant)-\(plan.segment).mp4") }
     }
 
     static func directory(for destination: URL) -> URL {

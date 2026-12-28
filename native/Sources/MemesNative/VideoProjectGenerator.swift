@@ -6,6 +6,7 @@ public enum VideoProjectError: LocalizedError {
     case invalidPlan
     case insufficientStorage
     case duplicateOutput
+    case duplicateVisualOutput
     case outputExists
     case checkpointMismatch
     public var errorDescription: String? {
@@ -13,7 +14,8 @@ public enum VideoProjectError: LocalizedError {
         case .referenceChanged: return "The reference file changed; import it again before generating."
         case .invalidPlan: return "The reference plan does not cover the entire video with three variants."
         case .insufficientStorage: return "Free storage is too low for local video generation."
-        case .duplicateOutput: return "Two generated outputs were identical; the project was not marked complete."
+        case .duplicateOutput: return "Two generated outputs were identical; tap Generate to retry the affected variant."
+        case .duplicateVisualOutput: return "Decoded video samples were nearly identical to the reference or another variant. Tap Generate to retry the affected variant."
         case .outputExists: return "The chosen output folder already exists."
         case .checkpointMismatch: return "Saved progress belongs to a different reference, model or storyboard."
         }
@@ -94,12 +96,19 @@ public enum VideoProjectGenerator {
         let generator = try WanClipGenerator(verifiedResourceRoot: wanModels)
         var completed: [URL] = []
         var hashes = Set<String>()
+        var visualEvidence = [try await VideoVisualEvidence.inspect(reference.url)]
         for variant in 0..<3 {
             let output = finalStaging.appendingPathComponent("Variant-\(variant + 1).mp4")
             let variantKey = String(variant)
             if let expected = checkpoint.variants[variantKey], fm.fileExists(atPath: output.path),
                try ModelResourceManifest.digest(output) == expected {
-                guard hashes.insert(expected).inserted else { throw VideoProjectError.duplicateOutput }
+                let visual = try await VideoVisualEvidence.inspect(output)
+                if visualEvidence.contains(where:{ $0.matches(visual) }) || !hashes.insert(expected).inserted {
+                    checkpoint.resetVariant(variant)
+                    try checkpoint.save(directory:work)
+                    throw VideoProjectError.duplicateVisualOutput
+                }
+                visualEvidence.append(visual)
                 completed.append(output)
                 continue
             }
@@ -128,10 +137,16 @@ public enum VideoProjectGenerator {
             }
             progress(.assembling(variant: variant + 1))
             try await GeneratedVideoAssembler.assemble(reference: reference.url, generatedClips: clips, output: output)
-            // File hash is a duplicate gate only. Decoded visual semantics
-            // and content diversity still require release-gating tests.
             let generated = try await ImportedVideoReference.inspect(url: output)
-            guard hashes.insert(generated.sha256).inserted else { throw VideoProjectError.duplicateOutput }
+            let visual = try await VideoVisualEvidence.inspect(output)
+            if visualEvidence.contains(where:{ $0.matches(visual) }) || !hashes.insert(generated.sha256).inserted {
+                // Only the failed app-owned variant is invalidated. A later
+                // explicit retry uses new seeds rather than returning repeats.
+                checkpoint.resetVariant(variant)
+                try checkpoint.save(directory:work)
+                throw VideoProjectError.duplicateVisualOutput
+            }
+            visualEvidence.append(visual)
             checkpoint.variants[variantKey] = generated.sha256
             try checkpoint.save(directory: work)
             completed.append(output)

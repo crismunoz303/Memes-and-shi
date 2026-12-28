@@ -31,6 +31,7 @@ struct CompletedVideoReceipt: Codable, Sendable {
         let current = try await ImportedVideoReference.inspect(url: reference.url)
         guard current.sha256 == reference.sha256 else { throw VideoProjectError.referenceChanged }
         var urls: [URL] = []
+        var visualEvidence = [try await VideoVisualEvidence.inspect(reference.url)]
         for name in names {
             let url = directory.appendingPathComponent(name)
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -41,6 +42,9 @@ struct CompletedVideoReceipt: Codable, Sendable {
                   abs(actual.timeline.sourceDuration-reference.timeline.sourceDuration) <= 1.0/Double(ClipTimeline.fps)+0.001 else {
                 throw VideoProjectError.checkpointMismatch
             }
+            let visual = try await VideoVisualEvidence.inspect(url)
+            guard !visualEvidence.contains(where:{ $0.matches(visual) }) else { throw VideoProjectError.duplicateVisualOutput }
+            visualEvidence.append(visual)
             urls.append(url)
         }
         return urls

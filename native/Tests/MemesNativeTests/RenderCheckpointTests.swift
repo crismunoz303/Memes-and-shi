@@ -17,4 +17,18 @@ final class RenderCheckpointTests: XCTestCase {
         XCTAssertThrowsError(try reloaded.validate(reference: "reference-2", models: "model-1", plans: plans))
         XCTAssertThrowsError(try reloaded.validate(reference: "reference-1", models: "model-2", plans: plans))
     }
+    func testRetryChangesOnlyInvalidVariantSeeds() {
+        let plans=[SegmentVisualPlan(segment:0,actualSampleSeconds:1,description:"sample",visualPrompts:["one","two","three"])]
+        var checkpoint=RenderCheckpoint.fresh(reference:"a",models:"b",plans:plans)
+        let prior=checkpoint.seeds
+        checkpoint.clips["clip-0-0.mp4"]="keep"
+        checkpoint.clips["clip-1-0.mp4"]="remove"
+        checkpoint.variants["1"]="remove"
+        checkpoint.resetVariant(1)
+        XCTAssertEqual(checkpoint.seeds[0],prior[0]); XCTAssertEqual(checkpoint.seeds[2],prior[2])
+        XCTAssertFalse(Set(prior.flatMap{$0}).contains(checkpoint.seeds[1][0]))
+        XCTAssertEqual(checkpoint.clips["clip-0-0.mp4"],"keep")
+        XCTAssertNil(checkpoint.clips["clip-1-0.mp4"]); XCTAssertNil(checkpoint.variants["1"])
+    }
+
 }

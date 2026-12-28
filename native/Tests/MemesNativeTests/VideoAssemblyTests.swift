@@ -141,6 +141,18 @@ final class VideoAssemblyTests: XCTestCase {
         XCTAssertGreaterThan(after[15], 0.01)
     }
 
+    func testDecodedPixelEvidenceRejectsSameVisualEvenWithSeparateExports() async throws {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let red=dir.appendingPathComponent("one.mp4"), duplicate=dir.appendingPathComponent("two.mp4"), blue=dir.appendingPathComponent("three.mp4")
+        try writeVideo(red,frameCount:48,color:(200,0,0))
+        try writeVideo(duplicate,frameCount:48,color:(200,0,0))
+        try writeVideo(blue,frameCount:48,color:(0,0,200))
+        let a=try await VideoVisualEvidence.inspect(red),b=try await VideoVisualEvidence.inspect(duplicate),c=try await VideoVisualEvidence.inspect(blue)
+        XCTAssertTrue(a.matches(b)); XCTAssertFalse(a.matches(c))
+    }
+
     func testCompletedReceiptRecoversAndRejectsChangedExport() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
