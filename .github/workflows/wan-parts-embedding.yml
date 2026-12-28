@@ -1,0 +1,93 @@
+name: FastWan supporting stages conversion
+on:
+  push:
+    branches: [native-dual-model]
+    paths:
+      - '.github/workflows/wan-parts-embedding.yml'
+      - 'scripts/wan/convert_t5_embedding.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 70
+    env:
+      WAN_REV: 3e187042a324f6f5fb68fd22110a78725253de8f
+      TAE_REV: 2b4de064728e915926a856b26a668147525d0ffb
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned converter and weights
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          git clone https://github.com/TWWinde/MobileDiffuser.git upstream
+          git -C upstream checkout a3b157ce8bab26a6690a9ad6169deaeca9d3110a
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p=Path("upstream/tools/ane_probe/scripts/wan22_http.py")
+          s=p.read_text()
+          old="FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/main/"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,f'FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/{os.environ["WAN_REV"]}/'))
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install proven converter dependencies
+        run: |
+          set -euxo pipefail
+          python -m pip install 'torch==2.7.0' 'coremltools==9.0' 'numpy==1.26.4' 'diffusers==0.36.0' 'transformers==4.57.6' 'huggingface-hub>=0.34,<1.0' safetensors requests sentencepiece protobuf
+          python -m pip check
+          python -m pip freeze > installed-versions.txt
+      - name: Convert text projection, patch embed, head, decoder, constants
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          OUT=coreml_wan22_5b_480x832_81f
+          mkdir -p "$OUT/taew2_2" tools/ane_probe/results/wan22_mac/phase3
+          python "$S/convert_wan22_split.py" index
+          python "$S/convert_wan22_split.py" smallfiles
+          python "$S/convert_wan22_split.py" parts
+          python "$S/convert_wan22_split.py" rope
+          curl --fail --location --retry 3 "https://huggingface.co/YiYiXu/taew2_2-diffusers/resolve/$TAE_REV/diffusion_pytorch_model.safetensors" -o "$OUT/taew2_2/diffusion_pytorch_model.safetensors"
+          echo "a2104c680fc345cf4c7f486144b55e36663d93158654278fc86c318f7e84f356  $OUT/taew2_2/diffusion_pytorch_model.safetensors" | shasum -a 256 -c
+          for part in textproj patch head tae; do
+            python "$S/wan22_coreml_parts.py" convert --model "$part"
+          done
+          python "$S/wan22_coreml_parts.py" constants
+          for name in TextProj PatchEmbed Head TaeDecoder; do
+            test -d "$OUT/$name.mlmodelc"
+            test -s "tools/ane_probe/results/wan22_mac/phase3/convert_$name.json"
+          done
+          cp "$OUT/tokenizer/tokenizer.json" "$OUT/tokenizer.json"
+      - name: Convert real text embedding in memory-bounded ranges
+        run: |
+          python scripts/wan/convert_t5_embedding.py upstream/tools/ane_probe/scripts upstream/coreml_wan22_5b_480x832_81f
+      - name: Hash only needed runtime assets and preserve licenses
+        run: |
+          set -euxo pipefail
+          OUT=upstream/coreml_wan22_5b_480x832_81f
+          mkdir -p support-stage
+          for name in TextProj PatchEmbed Head TaeDecoder; do cp -R "$OUT/$name.mlmodelc" support-stage/; done
+          cp "$OUT"/mod_t*.bin "$OUT"/head_t*.bin "$OUT"/rope_cos.bin "$OUT"/rope_sin.bin "$OUT"/sampler.json "$OUT"/tokenizer.json "$OUT"/t5_embed* support-stage/
+          cp upstream/LICENSE support-stage/MobileDiffuser-LICENSE
+          cp upstream/ml-stable-diffusion/LICENSE.md support-stage/Apple-stable-diffusion-LICENSE
+          curl -fsSL "https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/raw/$WAN_REV/README.md" -o support-stage/FastWan-model-card.md
+          curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o support-stage/FastWan-Apache-2.0.txt
+          curl -fsSL "https://huggingface.co/YiYiXu/taew2_2-diffusers/raw/$TAE_REV/README.md" -o support-stage/TAEHV-model-card.md
+          cp installed-versions.txt support-stage/
+          cp upstream/tools/ane_probe/results/wan22_mac/phase3/convert_*.json support-stage/
+          cd support-stage
+          find . -type f -exec shasum -a 256 {} \; > ../support-SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wan-support-runtime
+          path: |
+            support-stage/
+            support-SHA256.txt
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
