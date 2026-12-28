@@ -71,6 +71,13 @@
       "kind": "support",
       "name": "wan-support-runtime-18031416263.zip",
       "sha256": "4dcd63d0f79fb90c200090aead12e16ac2424f6aa6d5075bb3361fe0acff634b"
+    },
+    {
+      "kind": "t5",
+      "name": "wan-t5-layers13-20-and-reference-checkpoint-18038751463.zip",
+      "sha256": "5c8031aa614357ad239d97a0363efefad93c8b2b7dbe0bbdb78daf9c8f28aaa8",
+      "start": 13,
+      "end": 20
     }
   ]
 }

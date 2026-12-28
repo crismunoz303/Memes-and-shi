@@ -1,0 +1,114 @@
+name: FastWan T5 final layers 21–23 and RMSNorm
+on:
+  push:
+    branches: [native-dual-model]
+    paths:
+      - '.github/workflows/wan-t5-layers-21-23-final.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    env:
+      WAN_REV: 3e187042a324f6f5fb68fd22110a78725253de8f
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned converter and checkpoint revision
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          git clone https://github.com/TWWinde/MobileDiffuser.git upstream
+          git -C upstream checkout a3b157ce8bab26a6690a9ad6169deaeca9d3110a
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path("upstream/tools/ane_probe/scripts/wan22_http.py")
+          s = p.read_text()
+          old = "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/main/"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,f'FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/{os.environ["WAN_REV"]}/'))
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install 'torch==2.7.0' 'coremltools==9.0' 'numpy==1.26.4' 'diffusers==0.36.0' 'transformers==4.57.6' 'huggingface-hub>=0.34,<1.0' safetensors requests sentencepiece protobuf
+          python -m pip check
+          python -m pip freeze > installed-versions.txt
+      - name: Restore verified layer-twenty FP32 checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: wan-t5-layers13-20-and-reference-checkpoint
+          run-id: 52256887037
+          github-token: ${{ github.token }}
+          path: prior
+      - name: Calibrate layers 21 through 23 against all 34 exact reference prompts
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          python "$S/convert_wan22_split.py" index
+          python "$S/convert_wan22_split.py" smallfiles
+          test -s ../prior/upstream/verified-checkpoint/checkpoint.json
+          cp -R ../prior/upstream/verified-checkpoint calibration-checkpoint
+          for layer in 21 22 23; do
+            python ../scripts/wan/calibrate_t5_layer.py "$S" --layer "$layer" --previous calibration-checkpoint
+            name=$(printf 'T5Layer%02d' "$layer")
+            test -d "t5-converted/$name.mlmodelc"
+            test -s "t5-converted/$name.build.json"
+            # Copy only the checkpoint corresponding to a passed calibrated stage.
+            rm -rf verified-checkpoint
+            cp -R calibration-checkpoint verified-checkpoint
+            rm -f "tools/ane_probe/results/wan22_mac/phase4/q8/$(printf 'layer%02d.npz' "$layer")"
+          done
+          test -s verified-checkpoint/checkpoint.json
+          python - <<'PY2'
+          import json
+          from pathlib import Path
+          assert json.loads(Path("verified-checkpoint/checkpoint.json").read_text())["layer"]==23
+          PY2
+          cp LICENSE t5-converted/MobileDiffuser-LICENSE
+          curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o t5-converted/FastWan-Apache-2.0.txt
+          curl -fsSL "https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/raw/$WAN_REV/README.md" -o t5-converted/FastWan-model-card.md
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: wan-t5-layers21-23-and-reference-checkpoint
+          path: |
+            upstream/t5-converted/
+            upstream/verified-checkpoint/
+            installed-versions.txt
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+      - name: Compile authentic final RMSNorm and compare all 34 checkpoint outputs
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          python ../scripts/wan/convert_t5_final.py "$S" verified-checkpoint final-output
+          test -d final-output/T5Final.mlmodelc
+          test -s final-output/t5_encoder.json
+          test -s final-output/T5Final.build.json
+          cp -R final-output/T5Final.mlmodelc t5-converted/
+          cp final-output/t5_encoder.json final-output/T5Final.build.json t5-converted/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wan-t5-final-runtime
+          path: |
+            upstream/t5-converted/T5Final.mlmodelc/
+            upstream/t5-converted/T5Final.build.json
+            upstream/t5-converted/t5_encoder.json
+            upstream/t5-converted/MobileDiffuser-LICENSE
+            upstream/t5-converted/FastWan-Apache-2.0.txt
+            upstream/t5-converted/FastWan-model-card.md
+            installed-versions.txt
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error

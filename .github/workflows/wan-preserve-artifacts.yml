@@ -26,7 +26,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RELEASE_TAG: native-model-development-staging
-      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18032713563' }}
+      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18038751463' }}
     steps:
       - name: Verify complete development artifacts and preserve them in an unpublished draft
         shell: bash
@@ -37,7 +37,7 @@ jobs:
           for id in $ARTIFACT_IDS; do
             gh api "repos/$REPO/actions/artifacts/$id" > "staging/$id.json"
             name=$(jq -er '.name' "staging/$id.json")
-            [[ "$name" =~ ^wan-(blocks-from-[0-9]+|t5-layer[0-9]+-and-reference-checkpoint|t5-layers[0-9]+-[0-9]+-and-reference-checkpoint|support-runtime|real-block00)$ ]]
+            [[ "$name" =~ ^wan-(blocks-from-[0-9]+|t5-layer[0-9]+-and-reference-checkpoint|t5-layers[0-9]+-[0-9]+-and-reference-checkpoint|support-runtime|real-block00|t5-final-runtime)$ ]]
             jq -e '.expired == false and .size_in_bytes > 0 and .size_in_bytes < 2147483648' "staging/$id.json" >/dev/null
             run=$(jq -er '.workflow_run.id' "staging/$id.json")
             # Do not preserve incomplete intermediate files or unverified non-native runs.
@@ -54,6 +54,9 @@ jobs:
               unzip -q "$file" -d "staging/support-$id"
               (cd "staging/support-$id/support-stage" && sha256sum -c ../support-SHA256.txt)
               rm -rf "staging/support-$id"
+            elif [[ "$name" == wan-t5-final-runtime ]]; then
+              unzip -p "$file" '*/T5Final.build.json' | jq -e '.prompt_count == 34 and .max_relative_error <= 0.0001 and .weight_bytes == 8192' >/dev/null
+              unzip -p "$file" '*/t5_encoder.json' | jq -e '.layers == 24 and .R == 1024 and .S == 256 and .dim == 4096' >/dev/null
             elif [[ "$name" == wan-t5-layer00-* ]]; then
               unzip -p "$file" '*/T5Layer00.build.json' | jq -e '.all_int8_identical == true and .all_scales_carry_s == true and .vector_post_mul_for_rescaled == true' >/dev/null
             elif [[ "$name" =~ ^wan-t5-layers([0-9]+)-([0-9]+)-and-reference-checkpoint$ ]]; then
