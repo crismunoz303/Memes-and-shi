@@ -14,13 +14,10 @@ if ! find sherpa -name 'onnxruntime.a' -o -name 'libonnxruntime.a' | grep -q .; 
   tar -xjf ort.tar.bz2 -C sherpa
   rm ort.tar.bz2
 fi
-curl -fL --retry 3 -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
-tar -xjf model.tar.bz2
-rm model.tar.bz2
-mv kokoro-multi-lang-v1_0 Kokoro
-for f in model.onnx voices.bin tokens.txt espeak-ng-data lexicon-us-en.txt lexicon-zh.txt; do test -e "Kokoro/$f"; done
-# Keep full-precision model only, avoid shipping a duplicate quantized model.
-find Kokoro -maxdepth 1 -name '*int8*.onnx' -delete
+# Use the exact model that passed the independent Linux audio comparison.
+tar -xzf ../compact-bundle/Kokoro.tar.gz
+for f in model.onnx voices.bin tokens.txt espeak-ng-data lexicon-us-en.txt lexicon-zh.txt compression.json; do test -e "Kokoro/$f"; done
+cat Kokoro/compression.json
 cat > Kokoro/THIRD-PARTY.txt <<'NOTICE'
 Kokoro v1.0 weights and am_fenrir voice: https://huggingface.co/hexgrad/Kokoro-82M
 Model packaging: https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models

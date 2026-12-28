@@ -284,7 +284,7 @@ enum Writer {
     }
 }
 
-// Actual offline Kokoro v1.0, speaker 14 (am_fenrir). No Apple TTS fallback.
+// Actual offline Kokoro v1.0, am_fenrir (original speaker 14; packed as speaker 0). No Apple TTS fallback.
 actor FenrirVoice {
     static let shared = FenrirVoice()
     private var engine: UnsafeMutableRawPointer?
@@ -368,6 +368,12 @@ enum MovieMaker {
         let audition = try await voice("Bro built a fridge with wheels so it could bring him snacks. Now it delivers food downtown, and he still has to get up. His fridge has a job.",url:dir.appendingPathComponent("fenrir-audition.wav"))
         let auditionDuration = try await AVURLAsset(url:audition).load(.duration).seconds
         guard auditionDuration>3 && auditionDuration<30 else { throw StudioError.message("Fenrir audition duration invalid.") }
+        // Stress the actual compact ARM simulator engine on short lines too.
+        for (index, phrase) in ["Bro.", "Wait, what?", "The lamp was still warm.", "No way.", "Bro.", "Wait, what?"].enumerated() {
+            let sample = try await voice(phrase,url:dir.appendingPathComponent("short-\(index).wav"))
+            let seconds = try await AVURLAsset(url:sample).load(.duration).seconds
+            guard seconds>0.1 && seconds<5 else { throw StudioError.message("Compact Fenrir short-utterance test failed.") }
+        }
         let story=Story(title:"The Fridge With Wheels",kind:"vehicle",lines:[
             "Imagine building a fridge that drives to you.",
             "You attach four wheels and a tiny steering wheel.",
@@ -425,7 +431,7 @@ enum MovieMaker {
         // Retain only final videos and visual review frames, no temporary audio files.
         try? FileManager.default.removeItem(at:voiceDir)
         for i in variants.indices {try? FileManager.default.removeItem(at:dir.appendingPathComponent("variant-\(i)"))}
-        try Data("PASS: Kokoro v1.0 am_fenrir speaker 14, generated audition and four multi-beat MP4s, original narration, three audio-directed remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
+        try Data("PASS: Kokoro v1.0 compact am_fenrir original speaker 14, generated audition and four multi-beat MP4s, original narration, three audio-directed remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
     }
     private static func encode(story:Story, beats:[Beat], url:URL, cancel:Cancellation, referenceCaptions:[TimedWord]?=nil, progress:(Double)->Void) throws {
         let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)

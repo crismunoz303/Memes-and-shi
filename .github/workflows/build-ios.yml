@@ -19,13 +19,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install offline model tools
+        run: pip install 'numpy<2' onnx==1.17.0 scipy==1.14.1 soundfile sherpa-onnx==1.12.26
+      - name: Download exact original Kokoro v1.0
+        run: |
+          curl -fL --retry 3 -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
+          tar -xjf model.tar.bz2
+          rm model.tar.bz2
+          mkdir -p build/compact/Kokoro build/voice-quality
+          rsync -a --exclude='*.onnx' --exclude='voices.bin' kokoro-multi-lang-v1_0/ build/compact/Kokoro/
+      - name: Compress and objectively compare actual full and compact Fenrir audio
+        run: |
+          set -euo pipefail
+          passed=0
+          for mode in mixed fp16; do
+            rm -f build/compact/Kokoro/model.onnx build/compact/Kokoro/voices.bin
+            rm -rf build/voice-quality
+            mkdir -p build/voice-quality
+            python ios/compact-fenrir.py kokoro-multi-lang-v1_0 build/compact/Kokoro --mode "$mode"
+            if python ios/check-fenrir-quality.py kokoro-multi-lang-v1_0 build/compact/Kokoro build/voice-quality; then
+              passed=1; break
+            fi
+            echo "Candidate $mode did not pass; trying less aggressive compression."
+          done
+          test "$passed" = 1
+          cat build/compact/Kokoro/compression.json
+          tar -czf build/Kokoro.tar.gz -C build/compact Kokoro
+          ls -lh build/Kokoro.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compact-fenrir-model
+          path: build/Kokoro.tar.gz
+          compression-level: 0
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-quality-comparison
+          path: build/voice-quality/
+          if-no-files-found: warn
   build:
+    needs: prepare
     runs-on: macos-15
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26.3
         run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+      - uses: actions/download-artifact@v4
+        with:
+          name: compact-fenrir-model
+          path: build/compact-bundle
       - name: Prepare offline Fenrir model and engine
         run: bash ios/prepare-fenrir.sh
       - name: Compile native iPhone application
@@ -48,8 +100,8 @@ jobs:
             "CFBundleInfoDictionaryVersion":"6.0",
             "CFBundleName":"MemesStudio",
             "CFBundlePackageType":"APPL",
-            "CFBundleShortVersionString":"1.1",
-            "CFBundleVersion":"2",
+            "CFBundleShortVersionString":"1.2",
+            "CFBundleVersion":"3",
             "CFBundleSupportedPlatforms":["iPhoneOS"],
             "MinimumOSVersion":"17.0",
             "LSRequiresIPhoneOS":True,
@@ -85,6 +137,7 @@ jobs:
           plutil -lint "$APP/Info.plist"
           (cd build && /usr/bin/zip -q -r MemesStudio.ipa Payload)
           /usr/bin/unzip -t build/MemesStudio.ipa
+          python3 -c 'import os; size=os.path.getsize("build/MemesStudio.ipa"); print("Compact IPA bytes:",size); assert size<230000000' 
       - name: Compile and run simulator export smoke test
         shell: bash
         run: |
@@ -121,7 +174,7 @@ jobs:
           if test -f "$DATA/Documents/smoke-result.txt"; then
             cp "$DATA/Documents/smoke-result.txt" build/preview/
             cat build/preview/smoke-result.txt
-            grep -q '^PASS: Kokoro v1.0 am_fenrir speaker 14' build/preview/smoke-result.txt
+            grep -q '^PASS: Kokoro v1.0 compact am_fenrir original speaker 14' build/preview/smoke-result.txt
           else
             xcrun simctl spawn "$DEVICE" log show --last 10m --predicate 'process == "MemesStudio"' | tail -100 || true
             echo "Simulator smoke test did not finish"; exit 1
@@ -138,12 +191,12 @@ jobs:
           path: build/MemesStudio.ipa
           if-no-files-found: error
           compression-level: 0
-          retention-days: 3
+          retention-days: 14
       - name: Publish unsigned IPA download
         if: github.event_name == 'workflow_dispatch' && inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="ios-${GITHUB_SHA:0:7}"
-          gh release create "$tag" build/MemesStudio.ipa --target "$GITHUB_SHA" --title "Memes Studio 1.1 Fenrir (unsigned)" --notes "Native iPhone arm64 IPA. Sign with your own compatible signer before installing. Upload references locally; exports are original 3D animated variants. Simulator media smoke tests passed; physical-device signing and runtime remain unverified."
+          gh release create "$tag" build/MemesStudio.ipa --target "$GITHUB_SHA" --title "Memes Studio 1.2 Compact Fenrir (unsigned)" --notes "Native iPhone arm64 IPA. Sign with your own compatible signer before installing. Upload references locally; exports are original 3D animated variants. Simulator media smoke tests passed; physical-device signing and runtime remain unverified."
 
