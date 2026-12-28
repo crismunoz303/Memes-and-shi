@@ -53,20 +53,33 @@ public enum QwenAssetVerifier {
             throw QwenAnalysisError.unavailable("Invalid Qwen model location.")
         }
         let expected = Set(entries.map(\.path))
+        let rootComponents = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let allowedDirectories = Set(expected.flatMap { path -> [String] in
+            let components = path.split(separator: "/")
+            return (1..<components.count).map { components.prefix($0).joined(separator: "/") }
+        })
         var observed = Set<String>()
         guard let e = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]) else {
             throw QwenAnalysisError.unavailable("Could not read the Qwen model folder.")
         }
         for case let item as URL in e {
             let v = try item.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
-            let path = String(item.path.dropFirst(root.path.count + 1))
-            guard v.isSymbolicLink != true else { throw QwenAnalysisError.unavailable("Unexpected symbolic link: \(path)") }
+            guard v.isSymbolicLink != true else { throw QwenAnalysisError.unavailable("Unexpected symbolic link in Qwen assets.") }
+            // Apple's enumerator may return /private/var while the selected
+            // root is /var. Normalize the ancestor before comparing components.
+            let components = item.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            guard components.starts(with: rootComponents), components.count > rootComponents.count else {
+                throw QwenAnalysisError.unavailable("Qwen asset escaped the selected folder.")
+            }
+            let path = components.dropFirst(rootComponents.count).joined(separator: "/")
             if v.isRegularFile == true {
                 // Do not let unverified compiled bundles or arbitrary tokenizer
                 // configuration shadow the selected source package.
                 guard expected.contains(path) else { throw QwenAnalysisError.unavailable("Unlisted Qwen asset: \(path)") }
                 observed.insert(path)
-            } else if v.isDirectory != true {
+            } else if v.isDirectory == true {
+                guard allowedDirectories.contains(path) else { throw QwenAnalysisError.unavailable("Unlisted Qwen directory: \(path)") }
+            } else {
                 throw QwenAnalysisError.unavailable("Unexpected Qwen asset type: \(path)")
             }
         }

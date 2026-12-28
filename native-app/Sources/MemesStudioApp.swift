@@ -24,6 +24,8 @@ final class StudioModel: ObservableObject {
     @Published var sourceName = "Choose your reference"
     @Published var modelRoot: URL?
     @Published var modelsReady = false
+    @Published var qwenPresent = false
+    @Published var diagnosticReport: String?
     @Published var busy = false
     @Published var stage = "Ready to import"
     @Published var detail = ""
@@ -31,9 +33,44 @@ final class StudioModel: ObservableObject {
     @Published var exports: [URL] = []
     private var task: Task<Void, Never>?
     private var pendingOutput: URL?
+    private var session: LocalStudioSession?
+    private var restored = false
     private let fm = FileManager.default
 
     var canGenerate: Bool { reference != nil && modelsReady && !busy }
+
+    func restore() async {
+        guard !restored else { return }
+        restored = true
+        useLocalModels()
+        busy = true
+        defer { busy = false }
+        do {
+            guard let saved = try LocalStudioSession.load() else { return }
+            let url = try LocalStudioSession.references().appendingPathComponent(saved.referenceFile)
+            let inspected = try await ImportedVideoReference.inspect(url: url)
+            guard inspected.sha256 == saved.referenceSHA256 else { throw VideoProjectError.referenceChanged }
+            reference = inspected
+            sourceName = saved.sourceName
+            session = saved
+            stage = "Reference restored"
+            if let output = try saved.outputDirectory() {
+                if fm.fileExists(atPath: output.path) {
+                    exports = try await VideoProjectGenerator.recoverCompleted(reference: inspected, outputDirectory: output)
+                    stage = "Three verified videos restored"
+                } else {
+                    pendingOutput = output
+                    stage = "Interrupted project restored. Generate to resume."
+                }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func useLocalModels() {
+        guard !busy else { return }
+        do { selectModelDirectory(try LocalStudioSession.models()) }
+        catch { self.error = error.localizedDescription }
+    }
 
     func importPhoto(_ item: PhotosPickerItem) async {
         do {
@@ -51,14 +88,17 @@ final class StudioModel: ObservableObject {
 
     private func importReference(_ source: URL, copy: Bool) async throws {
         guard !busy else { return }
-        let dir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("References", isDirectory: true)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try LocalStudioSession.references(fm)
         let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension
         let target = dir.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
         if copy { try fm.copyItem(at: source, to: target) } else { try fm.moveItem(at: source, to: target) }
         do {
-            reference = try await ImportedVideoReference.inspect(url: target)
+            let inspected = try await ImportedVideoReference.inspect(url: target)
+            let record = LocalStudioSession(referenceFile: target.lastPathComponent,
+                sourceName: source.lastPathComponent, referenceSHA256: inspected.sha256)
+            try record.save()
+            session = record
+            reference = inspected
             sourceName = source.lastPathComponent
             exports = []
             pendingOutput = nil
@@ -80,10 +120,36 @@ final class StudioModel: ObservableObject {
                         tokenizer.appendingPathComponent("tokenizer.json")]
         let qwenMissing = required.contains { !fm.fileExists(atPath: $0.path) }
         modelRoot = root
-        modelsReady = missing.isEmpty && !qwenMissing
-        if !modelsReady {
-            error = "Model folder is incomplete. No video generation will run until both selected models are installed."
-        } else { error = nil; detail = "Both resource folders detected. The full runtime is checked at generation." }
+        qwenPresent = !qwenMissing
+        modelsReady = missing.isEmpty && qwenPresent
+        diagnosticReport = nil
+        error = nil
+        if modelsReady { detail = "Both model folders detected. Files are checked before generation." }
+        else if qwenPresent { detail = "Qwen files detected. Test Qwen before installing the larger video model." }
+        else { detail = "Move the selected model folders into On My iPhone → Memes & Shi → Models, then refresh." }
+    }
+
+    func testQwen() {
+        guard qwenPresent, !busy, let root = modelRoot else { return }
+        busy = true; error = nil; diagnosticReport = nil
+        stage = "Verifying Qwen files and running real inference"
+        task = Task { [weak self] in
+            guard let self else { return }
+            let access = root.startAccessingSecurityScopedResource()
+            defer {
+                if access { root.stopAccessingSecurityScopedResource() }
+                self.busy = false; self.task = nil
+            }
+            do {
+                let qwen = root.appendingPathComponent("qwen", isDirectory: true)
+                let tokenizer = root.appendingPathComponent("qwen-tokenizer", isDirectory: true)
+                let report = try await QwenHealthCheck.run(modelDirectory: qwen, tokenizerDirectory: tokenizer)
+                self.diagnosticReport = "Text: \(report.textResponse)\nRed: \(report.redResponse)\nBlue: \(report.blueResponse)\nCompute: \(report.devices.joined(separator: ", "))"
+                self.stage = report.passed ? "Qwen passed real local inference" : "Qwen failed real local inference"
+                self.detail = report.passed ? "Qwen passed. The full video model still requires separate testing." : "Do not install the larger video model yet. Share this diagnostic result."
+            } catch is CancellationError { self.stage = "Diagnostic stopped" }
+            catch { self.error = error.localizedDescription; self.stage = "Diagnostic not completed" }
+        }
     }
 
     func generate() {
@@ -98,11 +164,14 @@ final class StudioModel: ObservableObject {
                 self.task = nil
             }
             do {
+                guard var saved = self.session else { throw VideoProjectError.referenceChanged }
+                if self.pendingOutput == nil { saved.outputID = UUID().uuidString }
+                guard let output = try saved.outputDirectory() else { throw VideoProjectError.checkpointMismatch }
+                try saved.save()
+                self.session = saved
+                self.pendingOutput = output
                 let speech = try await OfflineSpeechAnalyzer.analyze(reference)
                 self.detail = "Local speech analysis: \(speech.status.rawValue). Original audio is kept regardless."
-                let documents = try self.fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                let output = self.pendingOutput ?? documents.appendingPathComponent("Exports", isDirectory: true).appendingPathComponent(UUID().uuidString, isDirectory: true)
-                self.pendingOutput = output
                 self.exports = try await VideoProjectGenerator.create(reference: reference,
                     qwenModel: root.appendingPathComponent("qwen", isDirectory: true),
                     qwenTokenizer: root.appendingPathComponent("qwen-tokenizer", isDirectory: true),
@@ -185,7 +254,18 @@ struct StudioView: View {
                             .font(.headline)
                         Text("Qwen3-VL 2B + FastWan2.2 TI2V-5B. The real model files are required; missing assets produce no fallback videos.")
                             .font(.caption).foregroundStyle(.secondary)
-                        Button("Choose model folder") { chooseModels = true }.buttonStyle(.bordered).disabled(model.busy)
+                        HStack {
+                            Button("Refresh local models") { model.useLocalModels() }
+                            Button("Choose folder") { chooseModels = true }
+                        }.buttonStyle(.bordered).disabled(model.busy)
+                        Button("Test Qwen only") { model.testQwen() }
+                            .buttonStyle(.borderedProminent).disabled(model.busy || !model.qwenPresent)
+                        Text("Test the 3.12 GB Qwen assets first. The much larger video model is not required for this diagnostic.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        if let report = model.diagnosticReport {
+                            Text(report).font(.caption.monospaced()).textSelection(.enabled)
+                            ShareLink(item: report) { Text("Share diagnostic") }
+                        }
                     }.padding(17).frame(maxWidth: .infinity, alignment: .leading).background(card, in: RoundedRectangle(cornerRadius: 18))
                     Button { model.generate() } label: {
                         Label("Generate 3 original variants", systemImage: "sparkles").font(.headline).padding(15)
@@ -215,6 +295,7 @@ struct StudioView: View {
             }.background(Color(red: 0.055, green: 0.067, blue: 0.086).ignoresSafeArea())
                 .preferredColorScheme(.dark)
                 .toolbar(.hidden, for: .navigationBar)
+                .task { await model.restore() }
                 .onChange(of: photos) { _, value in if let value { Task { await model.importPhoto(value); photos = nil } } }
                 .fileImporter(isPresented: $chooseFile, allowedContentTypes: [.movie]) { result in
                     if case .success(let url) = result { Task { await model.importFile(url) } }

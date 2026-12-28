@@ -72,12 +72,17 @@ public struct ModelResourceManifest: Codable, Sendable {
             let dir = root.appendingPathComponent(name, isDirectory: true)
             guard let e = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             else { throw WanClipGenerationError.invalidManifest(name) }
+            let components = dir.resolvingSymlinksInPath().standardizedFileURL.pathComponents
             for case let file as URL in e {
                 let v = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard v.isSymbolicLink != true else { throw WanClipGenerationError.invalidManifest("symbolic link") }
                 if v.isRegularFile == true {
-                    let path = file.path.dropFirst(dir.path.count + 1)
-                    guard paths.contains(name + "/" + String(path)) else { throw WanClipGenerationError.invalidManifest("undeclared model file") }
+                    let child = file.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+                    guard child.starts(with: components), child.count > components.count else {
+                        throw WanClipGenerationError.invalidManifest("model asset outside bundle")
+                    }
+                    let path = child.dropFirst(components.count).joined(separator: "/")
+                    guard paths.contains(name + "/" + path) else { throw WanClipGenerationError.invalidManifest("undeclared model file") }
                 }
             }
         }

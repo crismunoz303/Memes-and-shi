@@ -30,6 +30,11 @@ public enum VideoProjectGenerator {
         case assembling(variant: Int)
     }
 
+    /// Recover only the three original, hash-verified completed exports.
+    public static func recoverCompleted(reference: ImportedVideoReference, outputDirectory: URL) async throws -> [URL] {
+        try await CompletedVideoReceipt.verify(reference: reference, directory: outputDirectory)
+    }
+
     public static func create(reference: ImportedVideoReference,
                               qwenModel: URL, qwenTokenizer: URL, wanModels: URL,
                               transcriptBySegment: [Int: String] = [:],
@@ -140,6 +145,8 @@ public enum VideoProjectGenerator {
         let after = try await ImportedVideoReference.inspect(url: reference.url)
         guard after.sha256 == reference.sha256 else { throw VideoProjectError.referenceChanged }
         try Task.checkCancellation()
+        let receipt = try CompletedVideoReceipt.make(reference: reference, checkpoint: checkpoint)
+        try receipt.write(to: finalStaging)
         try fm.moveItem(at: finalStaging, to: outputDirectory)
         try? fm.removeItem(at: work)
         return completed.map { outputDirectory.appendingPathComponent($0.lastPathComponent) }

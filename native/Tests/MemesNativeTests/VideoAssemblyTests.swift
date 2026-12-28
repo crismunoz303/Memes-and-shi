@@ -140,4 +140,31 @@ final class VideoAssemblyTests: XCTestCase {
         XCTAssertLessThan(after[8], 0.001)
         XCTAssertGreaterThan(after[15], 0.01)
     }
+
+    func testCompletedReceiptRecoversAndRejectsChangedExport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("reference.mp4")
+        try writeVideo(source, frameCount: 48, color: (50, 50, 50))
+        let reference = try await ImportedVideoReference.inspect(url: source)
+        var checkpoint = RenderCheckpoint.fresh(reference: reference.sha256, models: "fixture", plans: [])
+        let output = root.appendingPathComponent("finished", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let colors: [(UInt8,UInt8,UInt8)] = [(200,0,0),(0,200,0),(0,0,200)]
+        for i in 0..<3 {
+            let target = output.appendingPathComponent("Variant-\(i+1).mp4")
+            try writeVideo(target, frameCount: 48, color: colors[i])
+            checkpoint.variants[String(i)] = try await ImportedVideoReference.inspect(url: target).sha256
+        }
+        try CompletedVideoReceipt.make(reference: reference, checkpoint: checkpoint).write(to: output)
+        let recovered = try await VideoProjectGenerator.recoverCompleted(reference: reference, outputDirectory: output)
+        XCTAssertEqual(recovered.map(\.lastPathComponent), ["Variant-1.mp4","Variant-2.mp4","Variant-3.mp4"])
+        try FileManager.default.removeItem(at: recovered[1])
+        try writeVideo(recovered[1], frameCount: 48, color: (150,150,0))
+        do {
+            _ = try await VideoProjectGenerator.recoverCompleted(reference: reference, outputDirectory: output)
+            XCTFail("Changed export was accepted")
+        } catch VideoProjectError.checkpointMismatch { }
+    }
 }

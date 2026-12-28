@@ -14,6 +14,13 @@ public struct QwenHealthReport: Sendable {
 /// before rendering expensive diffusion clips. The two CGImages are basic
 /// test color fields, not a source video or substitute for generated output.
 public enum QwenHealthCheck {
+    /// Non-actor-isolated asynchronous entry point for the phone UI.
+    public static func run(modelDirectory: URL, tokenizerDirectory: URL) async throws -> QwenHealthReport {
+        try QwenAssetVerifier.verify(modelDirectory: modelDirectory, tokenizerDirectory: tokenizerDirectory)
+        let analyzer = try await QwenReferenceAnalyzer.load(modelDirectory: modelDirectory, tokenizerDirectory: tokenizerDirectory)
+        return try await run(analyzer: analyzer)
+    }
+
     public static func run(analyzer: QwenReferenceAnalyzer) async throws -> QwenHealthReport {
         let devices = MLModel.availableComputeDevices.map { String(describing: $0) }
         let text = try await analyzer.answerText("What is two plus two? Answer with a single digit.", maxTokens: 16)

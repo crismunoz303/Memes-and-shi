@@ -26,5 +26,7 @@ targets:
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Optional on-device speech analysis of your selected reference video."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Save your finished generated videos."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         MARKETING_VERSION: 2.0
-        CURRENT_PROJECT_VERSION: 1
+        CURRENT_PROJECT_VERSION: 2
