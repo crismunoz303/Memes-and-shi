@@ -12,8 +12,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install matching offline engine
-        run: pip install sherpa-onnx==1.12.20 numpy soundfile
+      - name: Install compatible offline engine
+        run: pip install sherpa-onnx==1.12.26 numpy soundfile
       - name: Download official Kokoro v1.0 model
         run: |
           curl -fL --retry 3 -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
