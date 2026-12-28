@@ -38,7 +38,7 @@ jobs:
             gh release create "$RUNTIME_TAG" --repo "$REPO" --draft --target "$GITHUB_SHA" --title 'Verified runtime staging — not an app release' --notes 'Model assets only. No physical-device generation or application acceptance claimed. Keep unpublished pending verification.'
           fi
           gh release view "$RUNTIME_TAG" --repo "$REPO" --json isDraft | jq -e '.isDraft == true'
-      - name: Package and verify all 59 compiled stages in sequential shards
+      - name: Package and verify all 59 compiled stages; resume existing verified shards
         run: |
           set -euxo pipefail
           python scripts/wan/package_runtime_shards.py scripts/wan/development-artifact-catalog.json \

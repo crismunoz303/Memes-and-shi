@@ -18,6 +18,8 @@ from resource_manifest import REQUIRED, REV, CONVERTER, inventory, validate_cons
 
 BLOCK_PREFIX = "upstream/coreml_wan22_5b_480x832_81f/"
 T5_PREFIX = "upstream/t5-converted/"
+# Compiler-only workflow retained its verified incoming archive beneath prior/.
+T5_ALTERNATE_PREFIX = "prior/" + T5_PREFIX
 SUPPORT_PREFIX = "support-stage/"
 
 def require(test, what):
@@ -46,6 +48,12 @@ def safe_members(archive):
 
 def read_json(archive, name):
     return json.loads(archive.read(name))
+
+def t5_prefix(members, report_name):
+    allowed = (T5_PREFIX, T5_ALTERNATE_PREFIX)
+    found = [p for p in allowed if p + report_name in members]
+    require(len(found) == 1, f"Missing or ambiguous T5 archive layout: {report_name}")
+    return found[0]
 
 def valid_t5_report(report):
     return all(report.get(k) is True for k in (
@@ -96,13 +104,16 @@ def process_archive(path, record, root, evidence):
             evidence[record["name"]] = manifest
         elif kind == "t5":
             reports = []
+            prefix = t5_prefix(members, f'T5Layer{record["start"]:02d}.build.json')
             for i in range(record["start"],record["end"]+1):
                 name = f"T5Layer{i:02d}"
-                report = read_json(archive,T5_PREFIX+name+".build.json")
+                report = read_json(archive,prefix+name+".build.json")
                 require(valid_t5_report(report), f"Unverified T5 stage {i}")
-                install_one(archive,members,T5_PREFIX,name+".mlmodelc",root)
+                install_one(archive,members,prefix,name+".mlmodelc",root)
                 reports.append(report)
             checkpoint_prefix = "upstream/calibration-checkpoint/" if record["end"]==0 else "upstream/verified-checkpoint/"
+            if prefix == T5_ALTERNATE_PREFIX:
+                checkpoint_prefix = "prior/" + checkpoint_prefix
             checkpoint = read_json(archive,checkpoint_prefix+"checkpoint.json")
             require(checkpoint["layer"]==record["end"] and len(checkpoint["prompts"])==34,
                     "Incomplete T5 reference checkpoint")
@@ -131,11 +142,12 @@ def process_archive(path, record, root, evidence):
                     "Embedding calibration gate failed")
             evidence[record["name"]] = embed
         elif kind == "final":
-            report = read_json(archive,T5_PREFIX+"T5Final.build.json")
+            prefix = t5_prefix(members,"T5Final.build.json")
+            report = read_json(archive,prefix+"T5Final.build.json")
             require(report["prompt_count"]==34 and report["max_relative_error"]<=1e-4
                     and report["weight_bytes"]==8192, "Unverified final layer")
             for n in ("T5Final.mlmodelc","t5_encoder.json"):
-                install_one(archive,members,T5_PREFIX,n,root)
+                install_one(archive,members,prefix,n,root)
             evidence[record["name"]] = report
         else:
             raise ValueError(f"Unsupported artifact kind: {kind}")

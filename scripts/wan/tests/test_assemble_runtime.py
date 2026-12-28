@@ -60,6 +60,36 @@ class AssembleTests(unittest.TestCase):
             a.process_archive(p,dict(kind="t5",name=p.name,start=0,end=0,sha256=a.sha256(p)),output,{})
         self.assertFalse((output/"T5Layer00.mlmodelc").exists())
 
+    def test_compiler_only_t5_layout(self):
+        prefix=a.T5_ALTERNATE_PREFIX
+        name="T5Layer21"
+        report=dict(all_int8_identical=True,all_scales_carry_s=True,vector_post_mul_for_rescaled=True)
+        checkpoint=dict(layer=21,prompts=list(range(34)))
+        p=self.make_zip([(prefix+name+".build.json",json.dumps(report)),
+                         (prefix+name+".mlmodelc/model.mil",b"model"),
+                         (prefix+name+".mlmodelc/weights/weight.bin",b"weights"),
+                         ("prior/upstream/verified-checkpoint/checkpoint.json",json.dumps(checkpoint))])
+        output=self.root/"output";output.mkdir()
+        a.process_archive(p,dict(kind="t5",name=p.name,start=21,end=21,sha256=a.sha256(p)),output,{})
+        self.assertEqual((output/name).with_suffix(".mlmodelc").joinpath("model.mil").read_bytes(),b"model")
+
+    def test_compiler_only_final_layout(self):
+        prefix=a.T5_ALTERNATE_PREFIX
+        report=dict(prompt_count=34,max_relative_error=0.00000008,weight_bytes=8192)
+        p=self.make_zip([(prefix+"T5Final.build.json",json.dumps(report)),
+                         (prefix+"T5Final.mlmodelc/model.mil",b"model"),
+                         (prefix+"T5Final.mlmodelc/weights/weight.bin",b"weights"),
+                         (prefix+"t5_encoder.json",b"{}")])
+        output=self.root/"output";output.mkdir()
+        a.process_archive(p,dict(kind="final",name=p.name,sha256=a.sha256(p)),output,{})
+        self.assertEqual((output/"T5Final.mlmodelc/model.mil").read_bytes(),b"model")
+
+    def test_ambiguous_t5_layout_rejected(self):
+        name="T5Layer21.build.json"
+        p=self.make_zip([(a.T5_PREFIX+name,b"{}"),(a.T5_ALTERNATE_PREFIX+name,b"{}")])
+        with zipfile.ZipFile(p) as z,self.assertRaisesRegex(ValueError,"ambiguous"):
+            a.t5_prefix(a.safe_members(z),name)
+
     def test_exact_model_inventory(self):
         name="Block00.mlmodelc"
         prefix=a.BLOCK_PREFIX
