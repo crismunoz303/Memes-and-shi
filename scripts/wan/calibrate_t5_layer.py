@@ -21,6 +21,7 @@ def main():
     a.add_argument("scripts",type=Path)
     a.add_argument("--layer",type=int,required=True)
     a.add_argument("--previous",type=Path,help="Exact FP32 reference output directory from previous calibrated layer")
+    a.add_argument("--calibration-only",action="store_true",help="Save verified pre-compile inputs on a non-Mac host; not a compiled model")
     a=a.parse_args()
     sys.path.insert(0,str(a.scripts.resolve()))
     import t5_common as C
@@ -121,6 +122,17 @@ def main():
     # Conservative simulation gate. Actual Core ML numerical comparison on the
     # Neural Engine is not performed here and must pass independently.
     assert max(sims["sim_int8"][g]["e_upd_normal"] for g in L0.GROUPS)<=0.05,sims["sim_int8"]
+    if a.calibration_only:
+        # No Apple compiler required here. Keep exact q8/knob/simulation data
+        # to run the original compiled MIL structure checks on macOS later.
+        out=Path("calibrated-inputs").resolve()
+        out.mkdir(exist_ok=True)
+        name=f"T5Layer{L:02d}"
+        for src,dst in ((M.q8_path(L),out/f"layer{L:02d}.npz"),(ld/"knobs.json",out/f"{name}.knobs.json"),(ld/"sims.json",out/f"{name}.sims.json")):
+            assert src.is_file() and not dst.exists()
+            shutil.copyfile(src,dst)
+        print(json.dumps(dict(layer=L,compiled=False,fp32_and_int8_simulation_pass=True,physical_ANE_inference_pass=False)),flush=True)
+        return
     out=Path("t5-converted").resolve()
     out.mkdir(exist_ok=True)
     subprocess.run([sys.executable,str(a.scripts.resolve()/"t5_layers.py"),"build","--layer",str(L),"--out",str(out)],check=True)

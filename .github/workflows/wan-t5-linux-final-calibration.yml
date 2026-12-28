@@ -1,0 +1,83 @@
+name: FastWan final T5 calibration on Linux (not compiled)
+on:
+  push:
+    branches: [native-dual-model]
+    paths: ['.github/workflows/wan-t5-linux-final-calibration.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  calibrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WAN_REV: 3e187042a324f6f5fb68fd22110a78725253de8f
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore pinned upstream source
+        run: |
+          set -euo pipefail
+          git clone https://github.com/TWWinde/MobileDiffuser.git upstream
+          git -C upstream checkout a3b157ce8bab26a6690a9ad6169deaeca9d3110a
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p=Path('upstream/tools/ane_probe/scripts/wan22_http.py')
+          s=p.read_text(); old='FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/main/'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,f'FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/{os.environ["WAN_REV"]}/'))
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install exact CPU calibration dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.7.0'
+          python -m pip install 'numpy==1.26.4' 'diffusers==0.36.0' 'transformers==4.57.6' 'huggingface-hub>=0.34,<1.0' safetensors requests sentencepiece protobuf
+          python -m pip check
+          python -m pip freeze > installed-versions.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: wan-t5-layers13-20-and-reference-checkpoint
+          run-id: 52256887037
+          github-token: ${{ github.token }}
+          path: prior
+      - name: Calibrate layers 21–23 with authentic inputs and unchanged numerical gates
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          python "$S/convert_wan22_split.py" index
+          python "$S/convert_wan22_split.py" smallfiles
+          test -s ../prior/upstream/verified-checkpoint/checkpoint.json
+          cp -R ../prior/upstream/verified-checkpoint calibration-checkpoint
+          rm -rf ../prior # only CI-downloaded temporary archive, exact checkpoint retained
+          for layer in 21 22 23; do
+            python ../scripts/wan/calibrate_t5_layer.py "$S" --layer "$layer" --previous calibration-checkpoint --calibration-only
+            name=$(printf 'T5Layer%02d' "$layer")
+            test -s "calibrated-inputs/$name.knobs.json"
+            test -s "calibrated-inputs/$name.sims.json"
+            test -s "calibrated-inputs/$(printf 'layer%02d.npz' "$layer")"
+            rm -f "tools/ane_probe/results/wan22_mac/phase4/q8/$(printf 'layer%02d.npz' "$layer")"
+          done
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          x=json.loads(Path('calibration-checkpoint/checkpoint.json').read_text())
+          assert x['layer']==23 and len(x['prompts'])==34
+          PY
+          (find calibrated-inputs calibration-checkpoint -type f -print0 | sort -z | xargs -0 sha256sum) > calibrated-SHA256SUMS.txt
+          sha256sum -c calibrated-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wan-t5-final-calibration-inputs-NOT-COMPILED
+          path: |
+            upstream/calibrated-inputs/
+            upstream/calibration-checkpoint/
+            upstream/calibrated-SHA256SUMS.txt
+            installed-versions.txt
+          compression-level: 1
+          retention-days: 7
+          if-no-files-found: error
