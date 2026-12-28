@@ -7,6 +7,7 @@ public enum VideoProjectError: LocalizedError {
     case insufficientStorage
     case duplicateOutput
     case outputExists
+    case checkpointMismatch
     public var errorDescription: String? {
         switch self {
         case .referenceChanged: return "The reference file changed; import it again before generating."
@@ -14,6 +15,7 @@ public enum VideoProjectError: LocalizedError {
         case .insufficientStorage: return "Free storage is too low for local video generation."
         case .duplicateOutput: return "Two generated outputs were identical; the project was not marked complete."
         case .outputExists: return "The chosen output folder already exists."
+        case .checkpointMismatch: return "Saved progress belongs to a different reference, model or storyboard."
         }
     }
 }
@@ -33,6 +35,11 @@ public enum VideoProjectGenerator {
                               transcriptBySegment: [Int: String] = [:],
                               outputDirectory: URL,
                               progress: @escaping @Sendable (Progress) -> Void = { _ in }) async throws -> [URL] {
+        let directory = RenderCheckpoint.directory(for: outputDirectory)
+        if let prior = try RenderCheckpoint.load(directory: directory) {
+            try prior.validate(reference: reference.sha256, models: ModelResourceManifest.fingerprint(root: wanModels), plans: prior.plans)
+            return try await render(reference: reference, plans: prior.plans, wanModels: wanModels, outputDirectory: outputDirectory, progress: progress)
+        }
         progress(.analyzing)
         // This scope ends before initializing the video generator. Qwen and
         // Wan model objects must not be kept resident simultaneously.
@@ -67,42 +74,69 @@ public enum VideoProjectGenerator {
         let needed = 24_000_000_000.0 + Double(reference.timeline.segments.count) * 3 * 8_000_000.0
         if let free = try parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
            Double(free) < needed { throw VideoProjectError.insufficientStorage }
-        let work = parent.appendingPathComponent(".generation-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: work, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: work) }
+        let work = RenderCheckpoint.directory(for: outputDirectory)
+        let finalStaging = work.appendingPathComponent("finished", isDirectory: true)
+        let modelFingerprint = try ModelResourceManifest.fingerprint(root: wanModels)
+        var checkpoint = try RenderCheckpoint.load(directory: work) ?? .fresh(reference: reference.sha256, models: modelFingerprint, plans: plans)
+        try checkpoint.validate(reference: reference.sha256, models: modelFingerprint, plans: plans)
+        try checkpoint.save(directory: work)
+        try fm.createDirectory(at: finalStaging, withIntermediateDirectories: true)
         let generator = try WanClipGenerator(verifiedResourceRoot: wanModels)
-        var usedSeeds = Set<UInt32>()
         var completed: [URL] = []
         var hashes = Set<String>()
         for variant in 0..<3 {
+            let output = finalStaging.appendingPathComponent("Variant-\(variant + 1).mp4")
+            let variantKey = String(variant)
+            if let expected = checkpoint.variants[variantKey], fm.fileExists(atPath: output.path),
+               try ModelResourceManifest.digest(output) == expected {
+                guard hashes.insert(expected).inserted else { throw VideoProjectError.duplicateOutput }
+                completed.append(output)
+                continue
+            }
+            if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
+            checkpoint.variants.removeValue(forKey: variantKey)
             var clips: [URL] = []
             for plan in plans {
                 try Task.checkCancellation()
                 let name = "clip-\(variant)-\(plan.segment).mp4"
                 let dest = work.appendingPathComponent(name)
-                var seed: UInt32
-                repeat { seed = UInt32.random(in: 0...UInt32.max) } while !usedSeeds.insert(seed).inserted
+                if let expected = checkpoint.clips[name], fm.fileExists(atPath: dest.path),
+                   try ModelResourceManifest.digest(dest) == expected {
+                    clips.append(dest)
+                    continue
+                }
+                if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                checkpoint.clips.removeValue(forKey: name)
                 let clip = try await generator.generate(prompt: plan.visualPrompts[variant],
-                    seed: seed, output: dest) { phase in
+                    seed: checkpoint.seeds[variant][plan.segment], output: dest) { phase in
                         progress(.generating(variant: variant + 1, segment: plan.segment + 1,
                                              segments: plans.count, phase: phase))
                     }
+                checkpoint.clips[name] = try ModelResourceManifest.digest(clip)
+                try checkpoint.save(directory: work)
                 clips.append(clip)
             }
             progress(.assembling(variant: variant + 1))
-            let output = work.appendingPathComponent("Variant-\(variant + 1).mp4")
             try await GeneratedVideoAssembler.assemble(reference: reference.url, generatedClips: clips, output: output)
-            // The file hash is a weak duplicate gate only; decoded frame and
-            // semantic diversity validation remains a release-gating test.
+            // File hash is a duplicate gate only. Decoded visual semantics
+            // and content diversity still require release-gating tests.
             let generated = try await ImportedVideoReference.inspect(url: output)
             guard hashes.insert(generated.sha256).inserted else { throw VideoProjectError.duplicateOutput }
+            checkpoint.variants[variantKey] = generated.sha256
+            try checkpoint.save(directory: work)
             completed.append(output)
-            for clip in clips { try fm.removeItem(at: clip) }
+            // Variant receipt has been persisted; only its own clips can now be removed.
+            for clip in clips {
+                try? fm.removeItem(at: clip)
+                checkpoint.clips.removeValue(forKey: clip.lastPathComponent)
+            }
+            try checkpoint.save(directory: work)
         }
         let after = try await ImportedVideoReference.inspect(url: reference.url)
         guard after.sha256 == reference.sha256 else { throw VideoProjectError.referenceChanged }
         try Task.checkCancellation()
-        try fm.moveItem(at: work, to: outputDirectory)
+        try fm.moveItem(at: finalStaging, to: outputDirectory)
+        try? fm.removeItem(at: work)
         return completed.map { outputDirectory.appendingPathComponent($0.lastPathComponent) }
     }
 }

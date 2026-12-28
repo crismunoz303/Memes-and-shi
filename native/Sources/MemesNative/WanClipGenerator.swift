@@ -35,6 +35,7 @@ public final class WanClipGenerator: @unchecked Sendable {
     public init(verifiedResourceRoot: URL) throws {
         let missing = Wan22Pipeline.missingResources(at: verifiedResourceRoot)
         guard missing.isEmpty else { throw WanClipGenerationError.missingAssets(missing) }
+        try ModelResourceManifest.verify(root: verifiedResourceRoot)
         func read(_ name: String) throws -> [String: Any] {
             guard let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: verifiedResourceRoot.appendingPathComponent(name))) as? [String: Any]
             else { throw WanClipGenerationError.invalidManifest(name) }
