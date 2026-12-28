@@ -18,6 +18,23 @@ from resource_manifest import REQUIRED, REV, CONVERTER
 
 MAX_GITHUB_ASSET=2_147_483_648
 
+# Fixed timestamps, file modes and entry order make a retry produce the same
+# byte stream from the same verified inputs on the pinned packaging runner.
+def zip_entry(name):
+    info=zipfile.ZipInfo(name,date_time=(2020,1,1,0,0,0))
+    info.create_system=3
+    info.external_attr=(0o100644 << 16)
+    info.compress_type=zipfile.ZIP_DEFLATED
+    info._compresslevel=1
+    return info
+
+def zip_file(archive,path,name):
+    info=zip_entry(name)
+    info.file_size=path.stat().st_size
+    with path.open("rb") as src, archive.open(info,"w",force_zip64=True) as dst:
+        shutil.copyfileobj(src,dst,length=1<<20)
+
+
 def file_record(p,root):
     with p.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
     return dict(path=p.relative_to(root).as_posix(),size=p.stat().st_size,sha256=digest)
@@ -47,7 +64,7 @@ def build_shard(source,record,root,target):
     # ZIP64 handles large aggregate sizes; each archive must remain below the
     # GitHub release asset limit. Already-quantized model weights compress poorly.
     with zipfile.ZipFile(target,"x",compression=zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True) as archive:
-        for p in assets: archive.write(p,p.relative_to(root).as_posix())
+        for p in assets: zip_file(archive,p,p.relative_to(root).as_posix())
     require(target.stat().st_size<MAX_GITHUB_ASSET,"Runtime archive exceeds release limit")
     with zipfile.ZipFile(target) as archive:
         require(archive.testzip() is None and set(archive.namelist())=={f["path"] for f in files},
@@ -62,14 +79,34 @@ def draft(repo,tag):
     require(data["isDraft"] is True,"Only unpublished draft releases are allowed")
     return data
 
+def verify_draft_asset(file,repo,tag,asset):
+    expected=file_record(file,file.parent)
+    require(int(asset["size"])==expected["size"], "Draft asset size mismatch; will not overwrite")
+    digest=asset.get("digest")
+    if digest:
+        require(digest=="sha256:"+expected["sha256"], "Draft asset digest mismatch; will not overwrite")
+    else:
+        # Older gh JSON responses omit the server digest. Verify downloaded
+        # bytes rather than assuming a matching name/size proves identity.
+        with tempfile.TemporaryDirectory(prefix="wan-runtime-verify-") as tmp:
+            gh("release","download",tag,"--repo",repo,"--pattern",file.name,"--dir",tmp)
+            received=Path(tmp)/file.name
+            require(received.is_file() and file_record(received,received.parent)==expected,
+                    "Draft asset bytes mismatch; will not overwrite")
+
 def publish_to_draft(file,repo,tag):
     data=draft(repo,tag)
-    require(not any(a["name"]==file.name for a in data["assets"]),
-            "Destination asset exists; refuse to overwrite verified material")
+    matches=[a for a in data["assets"] if a["name"]==file.name]
+    require(len(matches)<=1,"Duplicate draft asset name")
+    if matches:
+        verify_draft_asset(file,repo,tag,matches[0])
+        print("Reusing verified draft asset",file.name,flush=True)
+        return
     gh("release","upload",tag,str(file),"--repo",repo)
     data=draft(repo,tag)
-    require(any(a["name"]==file.name and int(a["size"])==file.stat().st_size for a in data["assets"]),
-            "Draft asset was not confirmed")
+    matches=[a for a in data["assets"] if a["name"]==file.name]
+    require(len(matches)==1,"Draft asset was not confirmed")
+    verify_draft_asset(file,repo,tag,matches[0])
 
 def run(catalog,local,output,repo=None,source_tag=None,target_tag=None):
     records=validate_catalog(catalog)
@@ -132,7 +169,7 @@ def run(catalog,local,output,repo=None,source_tag=None,target_tag=None):
         resource.write_text(json.dumps(manifest,indent=2)+"\n")
         notices=root/"wan-runtime-notices.zip"
         with zipfile.ZipFile(notices,"x",compression=zipfile.ZIP_DEFLATED) as z:
-            for key,b in sorted(license_data.items()): z.writestr(key,b)
+            for key,b in sorted(license_data.items()): z.writestr(zip_entry(key),b)
         require(license_data,"No source notices were retained")
         distribution=root/"distribution-manifest.json"
         distribution.write_text(json.dumps(dict(schema=1,sourceRevision=REV,converterRevision=CONVERTER,
