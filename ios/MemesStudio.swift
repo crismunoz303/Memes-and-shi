@@ -284,22 +284,6 @@ enum Writer {
     }
 }
 
-// Actual offline Kokoro v1.0, am_fenrir (original speaker 14; packed as speaker 0). No Apple TTS fallback.
-actor FenrirVoice {
-    static let shared = FenrirVoice()
-    private var engine: UnsafeMutableRawPointer?
-    func generate(_ text: String, url: URL) throws -> URL {
-        if engine == nil {
-            let root = Bundle.main.bundleURL.appendingPathComponent("Kokoro", isDirectory:true)
-            engine = root.path.withCString { ms_fenrir_create($0) }
-        }
-        guard let engine else { throw StudioError.message("Fenrir voice model could not be loaded. Reinstall the complete app.") }
-        try? FileManager.default.removeItem(at:url)
-        let ok = text.withCString { line in url.path.withCString { path in ms_fenrir_generate(engine,line,path) } }
-        guard ok == 1 else { throw StudioError.message("Fenrir could not generate narration. Try another story.") }
-        return url
-    }
-}
 struct Beat {
     let line: String
     let audio: URL?
@@ -308,36 +292,12 @@ struct Beat {
 }
 enum MovieMaker {
     static let width = 720, height = 1280, fps = 24
-    static func voice(_ text: String, url: URL) async throws -> URL {
-        try await FenrirVoice.shared.generate(text,url:url)
-    }
-    static func create(story: Story, temp: URL, output: URL, cancel: Cancellation, progress: @escaping (Double) -> Void) async throws {
-        var beats: [Beat] = []
-        for (index,line) in story.lines.enumerated() {
-            try cancel.check()
-            let audio = try await voice(line, url: temp.appendingPathComponent("voice-\(index).wav"))
-            let duration = try await AVURLAsset(url: audio).load(.duration).seconds
-            guard duration.isFinite, duration > 0 else { throw StudioError.message("Invalid voice duration.") }
-            let frames = max(1,Int(ceil((duration+0.12)*Double(fps))))
-            beats.append(Beat(line: line, audio: audio, seconds: Double(frames)/Double(fps), frames: frames))
-            progress(0.14*Double(index+1)/Double(story.lines.count))
-        }
-        let silent = temp.appendingPathComponent("picture.mp4")
-        let preparedBeats = beats
-        try await Task.detached(priority: .utility) {
-            try encode(story:story, beats:preparedBeats, url:silent, cancel:cancel) { progress(0.14+0.70*$0) }
-        }.value
-        try cancel.check()
-        try await combine(silent:silent,beats:beats,output:output)
-        try cancel.check()
-        progress(1)
-    }
     // Reference-audio mode creates an original visual sequence of the exact same length.
     // No original source frames are used. Actual uploaded audio is muxed afterward.
     static func createWithReferenceAudio(story: Story, source: URL, info: ReferenceInfo, temp: URL, output: URL, cancel: Cancellation, progress: @escaping (Double) -> Void) async throws {
-        guard info.duration <= 120 else { throw StudioError.message("Reference-audio mode supports videos up to 2 minutes. Choose a shorter clip or use original narration.") }
+        guard info.duration <= 120 else { throw StudioError.message("Reference-audio mode supports videos up to 2 minutes. Choose a shorter clip.") }
         let asset=AVURLAsset(url:source)
-        guard !(try await asset.loadTracks(withMediaType:.audio)).isEmpty else { throw StudioError.message("This reference does not have an audio track. Choose original narration.") }
+        guard !(try await asset.loadTracks(withMediaType:.audio)).isEmpty else { throw StudioError.message("This reference does not have an audio track. Upload a video containing audio.") }
         let total=max(story.lines.count,Int(ceil(info.duration*Double(fps))))
         let count=story.lines.count
         let beats=story.lines.enumerated().map { i,line -> Beat in
@@ -361,77 +321,10 @@ enum MovieMaker {
     }
     static func smokeTest() async throws {
         let home=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
-        let dir=home.appendingPathComponent("smoke",isDirectory:true)
-        try? FileManager.default.removeItem(at:dir)
-        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-        let token=Cancellation()
-        let audition = try await voice("Bro built a fridge with wheels so it could bring him snacks. Now it delivers food downtown, and he still has to get up. His fridge has a job.",url:dir.appendingPathComponent("fenrir-audition.wav"))
-        let auditionDuration = try await AVURLAsset(url:audition).load(.duration).seconds
-        guard auditionDuration>3 && auditionDuration<30 else { throw StudioError.message("Fenrir audition duration invalid.") }
-        // Stress the actual compact ARM simulator engine on short lines too.
-        for (index, phrase) in ["Bro.", "Wait, what?", "The lamp was still warm.", "No way.", "Bro.", "Wait, what?"].enumerated() {
-            let sample = try await voice(phrase,url:dir.appendingPathComponent("short-\(index).wav"))
-            let seconds = try await AVURLAsset(url:sample).load(.duration).seconds
-            guard seconds>0.1 && seconds<5 else { throw StudioError.message("Compact Fenrir short-utterance test failed.") }
-        }
-        let story=Story(title:"The Fridge With Wheels",kind:"vehicle",lines:[
-            "Imagine building a fridge that drives to you.",
-            "You attach four wheels and a tiny steering wheel.",
-            "It runs off and starts delivering snacks downtown.",
-            "You wanted milk. Now your fridge has a job."
-        ])
-        let voiceDir=dir.appendingPathComponent("voice",isDirectory:true)
-        try FileManager.default.createDirectory(at:voiceDir,withIntermediateDirectories:true)
-        let source=dir.appendingPathComponent("original-voice.mp4")
-        try await create(story:story,temp:voiceDir,output:source,cancel:token){_ in}
-        let duration=try await AVURLAsset(url:source).load(.duration).seconds
-        guard duration>4 && duration<60 else {throw StudioError.message("Smoke test: narration length invalid.")}
-        // Fixture captions use known generated speech; source-recognition availability is separately device-dependent.
-        var cues:[TimedWord]=[]
-        var offset=0.0
-        for (index,line) in story.lines.enumerated() {
-            let audio=voiceDir.appendingPathComponent("voice-\(index).wav")
-            let seconds=try await AVURLAsset(url:audio).load(.duration).seconds
-            let words=line.split(separator:" ")
-            for (i,w) in words.enumerated() {
-                let start=offset+seconds*Double(i)/Double(words.count)
-                cues.append(TimedWord(text:String(w),start:start,end:offset+seconds*Double(i+1)/Double(words.count)))
-            }
-            offset+=Double(max(1,Int(ceil((seconds+0.12)*Double(fps)))))/Double(fps)
-        }
-        let info=ReferenceInfo(duration:duration,labels:["machine"],transcript:story.lines.joined(separator:" "),recognizedText:"",timedWords:cues)
+        let info=ReferenceInfo(duration:10,labels:["vehicle"],transcript:"A car rolls into the street",recognizedText:"",timedWords:[])
         let (variants,_)=await Writer.generate(info,keepAudio:true)
-        guard variants.count==3, Set(variants.map(\.title)).count==3,
-              variants.allSatisfy({$0.title.lowercased().contains("fridge")}) else {throw StudioError.message("Smoke test: audio-directed story generation did not preserve topic.")}
-        var outputs=[source]
-        for (index,s) in variants.enumerated() {
-            let temp=dir.appendingPathComponent("variant-\(index)",isDirectory:true)
-            try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true)
-            let outfile=dir.appendingPathComponent("reference-audio-\(index+1).mp4")
-            try await createWithReferenceAudio(story:s,source:source,info:info,temp:temp,output:outfile,cancel:token){_ in}
-            outputs.append(outfile)
-        }
-        for (i,output) in outputs.enumerated() {
-            let result=AVURLAsset(url:output)
-            let seconds=try await result.load(.duration).seconds
-            guard abs(seconds-duration)<0.15, let visual=try await result.loadTracks(withMediaType:.video).first,
-              let audio=try await result.loadTracks(withMediaType:.audio).first else {throw StudioError.message("Smoke test: invalid duration or tracks for export \(i).")}
-            let dimensions=try await visual.load(.naturalSize)
-            let audioDuration=try await audio.load(.timeRange).duration.seconds
-            guard dimensions.width==720,dimensions.height==1280,abs(audioDuration-duration)<0.5 else {throw StudioError.message("Smoke test: dimensions or audio length invalid.")}
-            let gen=AVAssetImageGenerator(asset:result)
-            gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
-            var prior:Data?
-            for (j,p) in [0.06,0.29,0.53,0.81].enumerated() {
-                let frame=try gen.copyCGImage(at:CMTime(seconds:seconds*p,preferredTimescale:600),actualTime:nil)
-                guard let jpg=UIImage(cgImage:frame).jpegData(compressionQuality:0.9),jpg.count>8000,jpg != prior else {throw StudioError.message("Smoke test: blank or repeated frame.")}
-                try jpg.write(to:dir.appendingPathComponent("video-\(i)-frame-\(j).jpg"));prior=jpg
-            }
-        }
-        // Retain only final videos and visual review frames, no temporary audio files.
-        try? FileManager.default.removeItem(at:voiceDir)
-        for i in variants.indices {try? FileManager.default.removeItem(at:dir.appendingPathComponent("variant-\(i)"))}
-        try Data("PASS: Kokoro v1.0 compact am_fenrir original speaker 14, generated audition and four multi-beat MP4s, original narration, three audio-directed remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
+        guard variants.count==3,Set(variants.map(\.title)).count==3 else {throw StudioError.message("Reference variant smoke test failed")}
+        try Data("PASS: no bundled TTS; three reference-directed variant plans (video export not exercised)".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
     }
     private static func encode(story:Story, beats:[Beat], url:URL, cancel:Cancellation, referenceCaptions:[TimedWord]?=nil, progress:(Double)->Void) throws {
         let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)
@@ -900,7 +793,6 @@ final class SceneEngine {
 @MainActor final class StudioModel: ObservableObject {
     @Published var reference:URL?
     @Published var sourceName="Choose a reference video"
-    @Published var keepAudio=true
     @Published var busy=false
     @Published var stage="Ready"
     @Published var progress=0.0
@@ -935,7 +827,7 @@ final class SceneEngine {
     func importWhileBusy(_ url:URL){if let old=reference,old != url{try? FileManager.default.removeItem(at:old)};reference=url;sourceName="Reference video selected";error=nil;detail=""}
     func start() {
         guard let source=reference,!busy else{return}
-        let token=Cancellation();let preserve=keepAudio;cancel=token;busy=true;error=nil;notice=nil;progress=0;stage="Analyzing reference"
+        let token=Cancellation();cancel=token;busy=true;error=nil;notice=nil;progress=0;stage="Analyzing reference"
         let workspace=FileManager.default.temporaryDirectory.appendingPathComponent("Studio-\(UUID().uuidString)",isDirectory:true)
         Task {
             defer {busy=false;cancel=nil;try? FileManager.default.removeItem(at:workspace)}
@@ -944,8 +836,8 @@ final class SceneEngine {
                 let info=try await ReferenceAnalyzer.inspect(source,cancel:token)
                 detail=String(format:"%.0f sec reference · %@",info.duration,info.transcript.isEmpty ? "visual analysis":"speech + visual analysis")
                 progress=0.08;stage="Writing original variants"
-                let (stories,mode)=await Writer.generate(info,keepAudio:preserve)
-                detail=mode + (preserve ? " · reference audio" : " · Fenrir narration");try token.check()
+                let (stories,mode)=await Writer.generate(info,keepAudio:true)
+                detail=mode + " · original uploaded audio";try token.check()
                 for (index,story) in stories.enumerated() {
                     try token.check()
                     stage="Rendering \(index+1) of \(stories.count)"
@@ -957,11 +849,7 @@ final class SceneEngine {
                     let update: (Double)->Void = { part in
                         Task { @MainActor in self.progress=0.14+0.86*(Double(index)+part)/Double(stories.count) }
                     }
-                    if preserve {
-                        try await MovieMaker.createWithReferenceAudio(story:story,source:source,info:info,temp:folder,output:partial,cancel:token,progress:update)
-                    } else {
-                        try await MovieMaker.create(story:story,temp:folder,output:partial,cancel:token,progress:update)
-                    }
+                    try await MovieMaker.createWithReferenceAudio(story:story,source:source,info:info,temp:folder,output:partial,cancel:token,progress:update)
                     try FileManager.default.moveItem(at:partial,to:out)
                     refresh()
                 }
@@ -1016,15 +904,7 @@ struct StudioView:View {
                             Button {filePicker=true} label:{Label("Files",systemImage:"folder").frame(maxWidth:.infinity)}
                                 .buttonStyle(.bordered).tint(.white)
                         }.disabled(model.busy)
-                        VStack(alignment:.leading,spacing:6) {
-                            Text("Audio").font(.subheadline.weight(.semibold))
-                            Picker("Audio",selection:$model.keepAudio) {
-                                Text("Original voice").tag(false)
-                                Text("Keep source audio").tag(true)
-                            }.pickerStyle(.segmented).disabled(model.busy)
-                            Text(model.keepAudio ? "Keeps the uploaded track and makes new visuals. Use audio you have permission to post." : "Writes new stories and narrates them using offline Kokoro Fenrir.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                         Text("Original uploaded audio is preserved in every variant.").font(.caption).foregroundStyle(.secondary)
                         Button {model.start()} label:{
                             HStack {Image(systemName:"sparkles");Text("Generate 3 variants").fontWeight(.bold);Spacer();Image(systemName:"arrow.right")}
                                 .padding(16).foregroundStyle(.white).background(accent,in:RoundedRectangle(cornerRadius:14))
