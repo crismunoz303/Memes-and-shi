@@ -129,6 +129,37 @@ final class StudioModel: ObservableObject {
         else { detail = "Move the selected model folders into On My iPhone → Memes & Shi → Models, then refresh." }
     }
 
+    func installQwen() {
+        guard !busy else { return }
+        busy = true; error = nil; diagnosticReport = nil
+        stage = "Preparing one-time Qwen download"
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.busy = false; self.task = nil }
+            do {
+                let root = try LocalStudioSession.models()
+                try await QwenAssetInstaller.install(root: root) { [weak self] progress in
+                    Task { @MainActor in
+                        guard let self, self.busy else { return }
+                        self.stage = "Downloading and verifying Qwen \(progress.completedFiles)/\(progress.totalFiles)"
+                        self.detail = String(format: "%.2f / %.2f GB verified", Double(progress.completedBytes)/1e9, Double(progress.totalBytes)/1e9)
+                    }
+                }
+                self.selectModelDirectory(root)
+                self.stage = "Qwen files verified. Run the local inference test."
+            } catch is CancellationError {
+                self.stage = "Stopped. Verified files will be kept for next time."
+            } catch {
+                if Task.isCancelled {
+                    self.stage = "Stopped. Verified files will be kept for next time."
+                } else {
+                    self.error = error.localizedDescription
+                    self.stage = "Download not completed. Verified files remain local."
+                }
+            }
+        }
+    }
+
     func testQwen() {
         guard qwenPresent, !busy, let root = modelRoot else { return }
         busy = true; error = nil; diagnosticReport = nil
@@ -258,6 +289,8 @@ struct StudioView: View {
                             Button("Refresh local models") { model.useLocalModels() }
                             Button("Choose folder") { chooseModels = true }
                         }.buttonStyle(.bordered).disabled(model.busy)
+                        Button("Download Qwen (3.12 GB, Wi-Fi)") { model.installQwen() }
+                            .buttonStyle(.bordered).disabled(model.busy)
                         Button("Test Qwen only") { model.testQwen() }
                             .buttonStyle(.borderedProminent).disabled(model.busy || !model.qwenPresent)
                         Text("Test the 3.12 GB Qwen assets first. The much larger video model is not required for this diagnostic.")
