@@ -24,3 +24,10 @@ Given an uploaded reference video, generate a genuinely new comedic video with n
 
 ## Implementation status
 Specification only. The existing successful v1.1 workflow confirms an IPA artifact, not reference-driven generation. v1.2 implementation, provider selection and tests remain pending.
+
+## Clarified primary behavior — current-upload audio preservation
+- Every new upload is the sole active visual reference for that generation; invalidate prior reference analysis, frame assets, scene prompts, and cached outputs. Cache keys must include the current source content hash.
+- **Default audio mode: Preserve original audio unchanged.** Extract the uploaded video's audio and mux it into each generated visual variant at the same timestamps, preserving dialogue, music, sound effects, and comedic rhythm. Do not replace it with Fenrir unless the user explicitly selects new narration.
+- Generate three genuinely different *visual* variants based on the current uploaded video's scene/action timing and style. All three may deliberately share the identical source audio.
+- Verify the output audio matches the current upload (allowing only necessary codec conversion), has no drift, and is not audio from a previous upload.
+- If the user does not have rights to reuse an audio track, warn about potential platform copyright claims; do not imply that uploading grants reuse rights.
