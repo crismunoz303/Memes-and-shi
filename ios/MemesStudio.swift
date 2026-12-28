@@ -284,58 +284,20 @@ enum Writer {
     }
 }
 
-final class VoiceFile {
-    private let lock = NSLock()
-    private var file: AVAudioFile?
-    private var ended = false
-    private var synth: AVSpeechSynthesizer?
-    private let url: URL
-    private let reply: (Result<URL,Error>) -> Void
-    init(url: URL, reply: @escaping (Result<URL,Error>) -> Void) { self.url=url; self.reply=reply }
-    @MainActor func start(_ line: String) {
-        let synth = AVSpeechSynthesizer(); self.synth=synth
-        let u = AVSpeechUtterance(string: line)
-        // Prefer an available enhanced or premium conversational system voice.
-        // Never require an external speech service or a voice download to generate.
-        let voices=AVSpeechSynthesisVoice.speechVoices().filter { $0.language=="en-US" && $0.quality.rawValue>1 }
-        let preferred=["Evan","Nathan","Aaron","Alex","Ava"]
-        let natural=voices.sorted { a,b in
-            if a.quality.rawValue != b.quality.rawValue {return a.quality.rawValue>b.quality.rawValue}
-            let rankA=preferred.firstIndex(where:{a.name.localizedCaseInsensitiveContains($0)}) ?? preferred.count
-            let rankB=preferred.firstIndex(where:{b.name.localizedCaseInsensitiveContains($0)}) ?? preferred.count
-            return rankA<rankB
-        }.first
-        u.voice = natural ?? AVSpeechSynthesisVoice(language:"en-US")
-        let dramatic=line.contains("?") || line.contains("!")
-        u.rate = dramatic ? 0.53:0.55
-        u.pitchMultiplier = dramatic ? 1.04:0.97
-        u.volume=0.95
-        u.preUtteranceDelay=0
-        u.postUtteranceDelay=0
-        synth.write(u) { [self] buffer in
-            guard let pcm = buffer as? AVAudioPCMBuffer else { return }
-            lock.lock()
-            if ended { lock.unlock(); return }
-            if pcm.frameLength == 0 {
-                let good = (file?.length ?? 0) > 0
-                lock.unlock()
-                finish(good ? .success(url) : .failure(StudioError.message("The system voice produced no audio.")))
-                return
-            }
-            do {
-                if file == nil { file = try AVAudioFile(forWriting: url, settings: pcm.format.settings, commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved) }
-                try file?.write(from: pcm)
-                lock.unlock()
-            } catch { lock.unlock(); finish(.failure(error)) }
+// Actual offline Kokoro v1.0, speaker 14 (am_fenrir). No Apple TTS fallback.
+actor FenrirVoice {
+    static let shared = FenrirVoice()
+    private var engine: UnsafeMutableRawPointer?
+    func generate(_ text: String, url: URL) throws -> URL {
+        if engine == nil {
+            let root = Bundle.main.bundleURL.appendingPathComponent("Kokoro", isDirectory:true)
+            engine = root.path.withCString { ms_fenrir_create($0) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [self] in
-            finish(.failure(StudioError.message("Narration timed out. Please try again.")))
-        }
-    }
-    func finish(_ result: Result<URL,Error>) {
-        lock.lock(); guard !ended else { lock.unlock(); return }; ended=true; file=nil; lock.unlock()
-        reply(result)
-        DispatchQueue.main.async { [self] in self.synth?.stopSpeaking(at: .immediate); self.synth=nil }
+        guard let engine else { throw StudioError.message("Fenrir voice model could not be loaded. Reinstall the complete app.") }
+        try? FileManager.default.removeItem(at:url)
+        let ok = text.withCString { line in url.path.withCString { path in ms_fenrir_generate(engine,line,path) } }
+        guard ok == 1 else { throw StudioError.message("Fenrir could not generate narration. Try another story.") }
+        return url
     }
 }
 struct Beat {
@@ -346,17 +308,14 @@ struct Beat {
 }
 enum MovieMaker {
     static let width = 720, height = 1280, fps = 24
-    @MainActor static func voice(_ text: String, url: URL) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            let job = VoiceFile(url: url) { continuation.resume(with: $0) }
-            job.start(text)
-        }
+    static func voice(_ text: String, url: URL) async throws -> URL {
+        try await FenrirVoice.shared.generate(text,url:url)
     }
     static func create(story: Story, temp: URL, output: URL, cancel: Cancellation, progress: @escaping (Double) -> Void) async throws {
         var beats: [Beat] = []
         for (index,line) in story.lines.enumerated() {
             try cancel.check()
-            let audio = try await voice(line, url: temp.appendingPathComponent("voice-\(index).caf"))
+            let audio = try await voice(line, url: temp.appendingPathComponent("voice-\(index).wav"))
             let duration = try await AVURLAsset(url: audio).load(.duration).seconds
             guard duration.isFinite, duration > 0 else { throw StudioError.message("Invalid voice duration.") }
             let frames = max(1,Int(ceil((duration+0.12)*Double(fps))))
@@ -406,6 +365,9 @@ enum MovieMaker {
         try? FileManager.default.removeItem(at:dir)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         let token=Cancellation()
+        let audition = try await voice("Bro built a fridge with wheels so it could bring him snacks. Now it delivers food downtown, and he still has to get up. His fridge has a job.",url:dir.appendingPathComponent("fenrir-audition.wav"))
+        let auditionDuration = try await AVURLAsset(url:audition).load(.duration).seconds
+        guard auditionDuration>3 && auditionDuration<30 else { throw StudioError.message("Fenrir audition duration invalid.") }
         let story=Story(title:"The Fridge With Wheels",kind:"vehicle",lines:[
             "Imagine building a fridge that drives to you.",
             "You attach four wheels and a tiny steering wheel.",
@@ -422,7 +384,7 @@ enum MovieMaker {
         var cues:[TimedWord]=[]
         var offset=0.0
         for (index,line) in story.lines.enumerated() {
-            let audio=voiceDir.appendingPathComponent("voice-\(index).caf")
+            let audio=voiceDir.appendingPathComponent("voice-\(index).wav")
             let seconds=try await AVURLAsset(url:audio).load(.duration).seconds
             let words=line.split(separator:" ")
             for (i,w) in words.enumerated() {
@@ -463,7 +425,7 @@ enum MovieMaker {
         // Retain only final videos and visual review frames, no temporary audio files.
         try? FileManager.default.removeItem(at:voiceDir)
         for i in variants.indices {try? FileManager.default.removeItem(at:dir.appendingPathComponent("variant-\(i)"))}
-        try Data("PASS: Four multi-beat MP4s, original narration, three audio-directed remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
+        try Data("PASS: Kokoro v1.0 am_fenrir speaker 14, generated audition and four multi-beat MP4s, original narration, three audio-directed remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
     }
     private static func encode(story:Story, beats:[Beat], url:URL, cancel:Cancellation, referenceCaptions:[TimedWord]?=nil, progress:(Double)->Void) throws {
         let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)
@@ -977,7 +939,7 @@ final class SceneEngine {
                 detail=String(format:"%.0f sec reference · %@",info.duration,info.transcript.isEmpty ? "visual analysis":"speech + visual analysis")
                 progress=0.08;stage="Writing original variants"
                 let (stories,mode)=await Writer.generate(info,keepAudio:preserve)
-                detail=mode + (preserve ? " · reference audio" : " · original narration");try token.check()
+                detail=mode + (preserve ? " · reference audio" : " · Fenrir narration");try token.check()
                 for (index,story) in stories.enumerated() {
                     try token.check()
                     stage="Rendering \(index+1) of \(stories.count)"
@@ -1054,7 +1016,7 @@ struct StudioView:View {
                                 Text("Original voice").tag(false)
                                 Text("Keep source audio").tag(true)
                             }.pickerStyle(.segmented).disabled(model.busy)
-                            Text(model.keepAudio ? "Keeps the uploaded track and makes new visuals. Use audio you have permission to post." : "Writes new stories and narrates them using the local system voice.")
+                            Text(model.keepAudio ? "Keeps the uploaded track and makes new visuals. Use audio you have permission to post." : "Writes new stories and narrates them using offline Kokoro Fenrir.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Button {model.start()} label:{

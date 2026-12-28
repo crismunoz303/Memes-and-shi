@@ -21,11 +21,13 @@ concurrency:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 26.3
         run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+      - name: Prepare offline Fenrir model and engine
+        run: bash ios/prepare-fenrir.sh
       - name: Compile native iPhone application
         shell: bash
         run: |
@@ -34,7 +36,7 @@ jobs:
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           mkdir -p build/Payload/MemesStudio.app
           APP=build/Payload/MemesStudio.app
-          xcrun --sdk iphoneos swiftc -target arm64-apple-ios17.0 -sdk "$SDK" -swift-version 5 -parse-as-library -O ios/MemesStudio.swift -o "$APP/MemesStudio"
+          bash ios/compile-fenrir.sh iphoneos arm64-apple-ios17.0 "$APP"
           python3 - "$APP" <<'PY'
           import pathlib, plistlib, sys, struct, zlib
           app=pathlib.Path(sys.argv[1])
@@ -46,8 +48,8 @@ jobs:
             "CFBundleInfoDictionaryVersion":"6.0",
             "CFBundleName":"MemesStudio",
             "CFBundlePackageType":"APPL",
-            "CFBundleShortVersionString":"1.0",
-            "CFBundleVersion":"1",
+            "CFBundleShortVersionString":"1.1",
+            "CFBundleVersion":"2",
             "CFBundleSupportedPlatforms":["iPhoneOS"],
             "MinimumOSVersion":"17.0",
             "LSRequiresIPhoneOS":True,
@@ -100,7 +102,7 @@ jobs:
           PYTEST
           ARCH="$(uname -m)"
           SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          xcrun --sdk iphonesimulator swiftc -target "${ARCH}-apple-ios17.0-simulator" -sdk "$SDK" -swift-version 5 -parse-as-library -O ios/MemesStudio.swift -o "$SIMAPP/MemesStudio"
+          bash ios/compile-fenrir.sh iphonesimulator "${ARCH}-apple-ios17.0-simulator" "$SIMAPP"
           codesign --force --sign - "$SIMAPP"
           DEVICE="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,vs in sorted(d.items(),reverse=True) if "iOS" in k for x in vs if "iPhone" in x["name"] and x.get("isAvailable",True)))')"
           echo "Simulator $DEVICE"
@@ -119,7 +121,7 @@ jobs:
           if test -f "$DATA/Documents/smoke-result.txt"; then
             cp "$DATA/Documents/smoke-result.txt" build/preview/
             cat build/preview/smoke-result.txt
-            grep -q '^PASS:' build/preview/smoke-result.txt
+            grep -q '^PASS: Kokoro v1.0 am_fenrir speaker 14' build/preview/smoke-result.txt
           else
             xcrun simctl spawn "$DEVICE" log show --last 10m --predicate 'process == "MemesStudio"' | tail -100 || true
             echo "Simulator smoke test did not finish"; exit 1
@@ -136,10 +138,12 @@ jobs:
           path: build/MemesStudio.ipa
           if-no-files-found: error
           compression-level: 0
+          retention-days: 3
       - name: Publish unsigned IPA download
         if: github.event_name == 'workflow_dispatch' && inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="ios-${GITHUB_SHA:0:7}"
-          gh release create "$tag" build/MemesStudio.ipa --target "$GITHUB_SHA" --title "Memes Studio 1.0 (unsigned)" --notes "Native iPhone arm64 IPA. Sign with your own compatible signer before installing. Upload references locally; exports are original 3D animated variants. Simulator media smoke tests passed; physical-device signing and runtime remain unverified."
+          gh release create "$tag" build/MemesStudio.ipa --target "$GITHUB_SHA" --title "Memes Studio 1.1 Fenrir (unsigned)" --notes "Native iPhone arm64 IPA. Sign with your own compatible signer before installing. Upload references locally; exports are original 3D animated variants. Simulator media smoke tests passed; physical-device signing and runtime remain unverified."
+
