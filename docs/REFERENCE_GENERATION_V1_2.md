@@ -8,7 +8,7 @@ Given an uploaded reference video, generate a genuinely new comedic video with n
 2. Analyze shot boundaries, transcript (when present), speech/music/SFX timing, humor beats, scene descriptions and edit rhythm. Record uncertainty; do not assume unsupported visual understanding.
 3. Create a structured *new* concept with scene-by-scene prompts, duration, dialogue, transitions, audio plan, and a trace of which reference traits informed it. Avoid reproducing protected dialogue or original characters.
 4. Generate distinct visuals using a configured, consented external video provider; allow original user-provided footage only where explicitly selected. Do not substitute a static animation/preset when generation is unavailable.
-5. Synthesize optional Fenrir narration or select licensed/user-owned audio; mix and align to scene timing.
+5. Preserve the current upload's original audio and align generated visuals to it.
 6. Assemble MP4 with synchronized scene cuts, audio, and captions; validate file decode, duration, audible speech and scene diversity.
 7. Surface provider pricing, quotas, and failures *before* generation; never imply unlimited free service.
 
@@ -27,7 +27,13 @@ Specification only. The existing successful v1.1 workflow confirms an IPA artifa
 
 ## Clarified primary behavior — current-upload audio preservation
 - Every new upload is the sole active visual reference for that generation; invalidate prior reference analysis, frame assets, scene prompts, and cached outputs. Cache keys must include the current source content hash.
-- **Default audio mode: Preserve original audio unchanged.** Extract the uploaded video's audio and mux it into each generated visual variant at the same timestamps, preserving dialogue, music, sound effects, and comedic rhythm. Do not replace it with Fenrir unless the user explicitly selects new narration.
+- **Default audio mode: Preserve original audio unchanged.** Extract the uploaded video's audio and mux it into each generated visual variant at the same timestamps, preserving dialogue, music, sound effects, and comedic rhythm. Do not synthesize or replace narration.
 - Generate three genuinely different *visual* variants based on the current uploaded video's scene/action timing and style. All three may deliberately share the identical source audio.
 - Verify the output audio matches the current upload (allowing only necessary codec conversion), has no drift, and is not audio from a previous upload.
 - If the user does not have rights to reuse an audio track, warn about potential platform copyright claims; do not imply that uploading grants reuse rights.
+
+## Removal decision (user-requested)
+- Remove the bundled Kokoro/Fenrir TTS model and all model weights from the iOS application and IPA build inputs.
+- Remove narration-generation UI, inference code paths, voice-model downloads, and associated test artifacts that are not required for reference-driven visual generation.
+- Keep the audio track from each newly uploaded video unchanged by default; no synthesized voice is needed.
+- Validate a clean build contains no TTS weights and measure actual IPA size reduction. Do not claim the model is removed until source/build artifacts are verified.
