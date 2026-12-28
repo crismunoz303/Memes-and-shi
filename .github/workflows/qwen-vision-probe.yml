@@ -3,8 +3,11 @@ on:
   push:
     branches: [native-dual-model]
     paths:
-      - 'native/**'
-      - '.github/workflows/qwen-vision-probe.yml'
+      - 'native/Package.swift'
+      - 'native/Sources/MemesNative/QwenReferenceAnalyzer.swift'
+      - 'native/Sources/QwenVisionProbe/**'
+      - 'native/Tests/MemesNativeTests/QwenPromptTests.swift'
+      - 'native/scripts/**'
   workflow_dispatch:
 permissions:
   contents: read
