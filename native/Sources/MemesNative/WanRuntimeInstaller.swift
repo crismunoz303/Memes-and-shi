@@ -10,6 +10,16 @@ public enum WanRuntimeInstaller {
     public static let pinnedDistributionSHA256: String? = nil
     public static let pinnedResourceManifestSHA256: String? = nil
     public static var available: Bool { pinnedDistributionSHA256 != nil && pinnedResourceManifestSHA256 != nil }
+    // Set only after the user authorizes a release containing verified public model assets.
+    public static let pinnedReleaseTag: String? = nil
+    public static var downloadAvailable: Bool { available && pinnedReleaseTag != nil }
+    struct AcquiredFile: Sendable {
+        let url: URL
+        let temporary: Bool
+        func dispose() { if temporary { try? FileManager.default.removeItem(at:url) } }
+    }
+    typealias Fetch = @Sendable (String,UInt64) async throws -> AcquiredFile
+
 
     struct FileRecord: Codable, Equatable, Sendable {
         let path: String
@@ -153,20 +163,59 @@ public enum WanRuntimeInstaller {
         }
     }
     public static func install(from folder: URL, to modelRoot: URL, progress: @escaping @Sendable (Progress)->Void = { _ in }) async throws {
+        try await install(to:modelRoot,remote:false,progress:progress) { name,_ in
+            AcquiredFile(url:try safeTarget(root:folder,path:name),temporary:false)
+        }
+    }
+    public static func download(to modelRoot: URL, progress: @escaping @Sendable (Progress)->Void = { _ in }) async throws {
+        guard downloadAvailable, let tag=pinnedReleaseTag, (try safeParts(tag)).count == 1 else {
+            throw error("The verified runtime download is not available yet.")
+        }
+        var base=URL(string:"https://github.com/crismunoz303/Memes-and-shi/releases/download/")!
+        base.appendPathComponent(tag,isDirectory:true)
+        let config=URLSessionConfiguration.ephemeral
+        config.httpCookieStorage=nil; config.urlCache=nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.allowsCellularAccess=false; config.allowsExpensiveNetworkAccess=false
+        config.timeoutIntervalForRequest=90; config.timeoutIntervalForResource=3600
+        let session=URLSession(configuration:config)
+        defer { session.finishTasksAndInvalidate() }
+        try await install(to:modelRoot,remote:true,progress:progress) { [base] name,maxBytes in
+            guard (try safeParts(name)).count == 1 else { throw error("invalid download filename") }
+            try Task.checkCancellation()
+            let (temp,response)=try await session.download(from:base.appendingPathComponent(name))
+            let file=AcquiredFile(url:temp,temporary:true)
+            do {
+                try Task.checkCancellation()
+                let values=try temp.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+                guard let http=response as? HTTPURLResponse,http.statusCode==200,
+                      http.url?.scheme?.lowercased()=="https",let host=http.url?.host?.lowercased(),
+                      ["github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"].contains(host),
+                      values.isRegularFile==true,values.isSymbolicLink != true,
+                      let length=values.fileSize,length>0,UInt64(length)<=maxBytes
+                else { throw error("runtime download failed size or response verification") }
+                return file
+            } catch { file.dispose();throw error }
+        }
+    }
+    static func install(to modelRoot: URL, remote: Bool, progress: @escaping @Sendable (Progress)->Void,
+                        fetch: Fetch) async throws {
         guard let distributionSHA = pinnedDistributionSHA256, let resourceSHA = pinnedResourceManifestSHA256 else {
             throw error("Verified FastWan distribution isn't ready yet.")
         }
         let fm = FileManager.default
-        func loadIndex(_ name: String, _ sha: String) throws -> Data {
-            let url = try safeTarget(root:folder,path:name)
+        func loadIndex(_ name: String, _ sha: String) async throws -> Data {
+            let file=try await fetch(name,4_194_303)
+            defer { file.dispose() }
+            let url=file.url
             let values = try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true, let n = values.fileSize, n > 0, n < 4_194_304 else { throw error("invalid distribution index") }
             let data = try Data(contentsOf:url)
             guard digest(data)==sha else { throw error("pinned distribution index SHA-256 mismatch") }
             return data
         }
-        let distributionData = try loadIndex("distribution-manifest.json",distributionSHA)
-        let resourceData = try loadIndex(ModelResourceManifest.fileName,resourceSHA)
+        let distributionData = try await loadIndex("distribution-manifest.json",distributionSHA)
+        let resourceData = try await loadIndex(ModelResourceManifest.fileName,resourceSHA)
         let distribution = try JSONDecoder().decode(Distribution.self,from:distributionData)
         let resource = try JSONDecoder().decode(ModelResourceManifest.self,from:resourceData)
         guard distribution.resourceManifest.sha256 == resourceSHA,
@@ -179,14 +228,18 @@ public enum WanRuntimeInstaller {
             let dest = try safeTarget(root:root,path:item.path)
             if !nodeExists(dest) { missing += item.size } else { try verifyFile(dest,item) }
         }
+        // The network path retains only one compressed shard at a time.
+        let temporaryBytes = remote && missing > 0 ? (distribution.shards.map(\.size).max() ?? 0) : 0
         if let free = try root.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           free >= 0, UInt64(free) < missing + 300_000_000 { throw VideoProjectError.insufficientStorage }
+           free >= 0, UInt64(free) < missing + temporaryBytes + 300_000_000 { throw VideoProjectError.insufficientStorage }
         let total = all.reduce(UInt64(0)) { $0+$1.size }; var completed: UInt64 = 0
         for (i,shard) in distribution.shards.enumerated() {
             progress(Progress(completedShards:i,totalShards:distribution.shards.count,completedBytes:completed,totalBytes:total))
             // Complete, verified shards need not be copied or re-read from the provider.
             if !(try shard.files.allSatisfy({ nodeExists(try safeTarget(root:root,path:$0.path)) })) {
-                try installShard(try safeTarget(root:folder,path:shard.path),shard:shard,root:root)
+                let file=try await fetch(shard.path,shard.size)
+                defer { file.dispose() }
+                try installShard(file.url,shard:shard,root:root)
             }
             completed += shard.files.reduce(UInt64(0)) { $0+$1.size }
         }
@@ -197,11 +250,12 @@ public enum WanRuntimeInstaller {
             guard !nodeExists(dest) else { throw error("index destination changed") }
             try fm.moveItem(at:temp,to:dest)
         }
-        let noticesSource = try safeTarget(root:folder,path:distribution.notices.path)
         let noticesDest = try safeTarget(root:root,path:distribution.notices.path)
         if !nodeExists(noticesDest) {
-            try verifyFile(noticesSource,distribution.notices)
-            let data = try Data(contentsOf:noticesSource)
+            let file=try await fetch(distribution.notices.path,distribution.notices.size)
+            defer { file.dispose() }
+            try verifyFile(file.url,distribution.notices)
+            let data = try Data(contentsOf:file.url)
             guard digest(data)==distribution.notices.sha256 else { throw error("changed notices") }
             try installSmall(data,noticesDest)
         } else { try verifyFile(noticesDest,distribution.notices) }

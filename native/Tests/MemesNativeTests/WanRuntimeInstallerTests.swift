@@ -51,4 +51,17 @@ final class WanRuntimeInstallerTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath:outside.appendingPathComponent("weights/weight.bin").path))
         }
     }
+    func testOnlyTemporaryAcquisitionIsDisposed() throws {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let source=dir.appendingPathComponent("user-supplied.zip")
+        let temp=dir.appendingPathComponent("downloaded-temp.zip")
+        try bytes.write(to:source);try bytes.write(to:temp)
+        WanRuntimeInstaller.AcquiredFile(url:source,temporary:false).dispose()
+        XCTAssertEqual(try Data(contentsOf:source),bytes)
+        WanRuntimeInstaller.AcquiredFile(url:temp,temporary:true).dispose()
+        XCTAssertFalse(FileManager.default.fileExists(atPath:temp.path))
+    }
+
 }

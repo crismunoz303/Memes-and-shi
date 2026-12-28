@@ -25,6 +25,7 @@ final class StudioModel: ObservableObject {
     @Published var modelRoot: URL?
     @Published var modelsReady = false
     @Published var qwenPresent = false
+    @Published var qwenDiagnosticPassed = false
     @Published var diagnosticReport: String?
     @Published var busy = false
     @Published var stage = "Ready to import"
@@ -121,6 +122,7 @@ final class StudioModel: ObservableObject {
         let qwenMissing = required.contains { !fm.fileExists(atPath: $0.path) }
         modelRoot = root
         qwenPresent = !qwenMissing
+        qwenDiagnosticPassed = false
         modelsReady = missing.isEmpty && qwenPresent && WanRuntimeInstaller.available
         diagnosticReport = nil
         error = nil
@@ -160,25 +162,28 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    func installWan(from folder: URL) {
-        guard !busy, WanRuntimeInstaller.available else { return }
-        busy = true; error = nil; stage = "Verifying runtime archives"
+    func installWan(from folder: URL? = nil) {
+        guard !busy, qwenDiagnosticPassed, WanRuntimeInstaller.available,
+              folder != nil || WanRuntimeInstaller.downloadAvailable else { return }
+        busy = true; error = nil; stage = folder == nil ? "Downloading verified runtime" : "Verifying runtime archives"
         task = Task { [weak self] in
             guard let self else { return }
-            let scope = folder.startAccessingSecurityScopedResource()
+            let scope = folder?.startAccessingSecurityScopedResource() ?? false
             defer {
-                if scope { folder.stopAccessingSecurityScopedResource() }
+                if scope { folder?.stopAccessingSecurityScopedResource() }
                 self.busy = false; self.task = nil
             }
             do {
                 let root = try LocalStudioSession.models()
-                try await WanRuntimeInstaller.install(from:folder,to:root) { [weak self] progress in
+                let update: @Sendable (WanRuntimeInstaller.Progress)->Void = { [weak self] progress in
                     Task { @MainActor in
                         guard let self, self.busy else { return }
                         self.stage = "Verifying and installing FastWan \(progress.completedShards)/\(progress.totalShards)"
                         self.detail = String(format:"%.2f / %.2f GB verified",Double(progress.completedBytes)/1e9,Double(progress.totalBytes)/1e9)
                     }
                 }
+                if let folder { try await WanRuntimeInstaller.install(from:folder,to:root,progress:update) }
+                else { try await WanRuntimeInstaller.download(to:root,progress:update) }
                 self.selectModelDirectory(root)
                 self.stage = "FastWan runtime files verified"
             } catch {
@@ -190,7 +195,7 @@ final class StudioModel: ObservableObject {
 
     func testQwen() {
         guard qwenPresent, !busy, let root = modelRoot else { return }
-        busy = true; error = nil; diagnosticReport = nil
+        busy = true; error = nil; diagnosticReport = nil; qwenDiagnosticPassed = false
         stage = "Verifying Qwen files and running real inference"
         task = Task { [weak self] in
             guard let self else { return }
@@ -203,6 +208,7 @@ final class StudioModel: ObservableObject {
                 let qwen = root.appendingPathComponent("qwen", isDirectory: true)
                 let tokenizer = root.appendingPathComponent("qwen-tokenizer", isDirectory: true)
                 let report = try await QwenHealthCheck.run(modelDirectory: qwen, tokenizerDirectory: tokenizer)
+                self.qwenDiagnosticPassed = report.passed
                 self.diagnosticReport = "Text: \(report.textResponse)\nRed: \(report.redResponse)\nBlue: \(report.blueResponse)\nCompute: \(report.devices.joined(separator: ", "))"
                 self.stage = report.passed ? "Qwen passed real local inference" : "Qwen failed real local inference"
                 self.detail = report.passed ? "Qwen passed. The full video model still requires separate testing." : "Do not install the larger video model yet. Share this diagnostic result."
@@ -321,8 +327,13 @@ struct StudioView: View {
                         Button("Download Qwen (3.12 GB, Wi-Fi)") { model.installQwen() }
                             .buttonStyle(.bordered).disabled(model.busy)
                         if WanRuntimeInstaller.available {
+                            if WanRuntimeInstaller.downloadAvailable {
+                                Button("Download verified FastWan (Wi-Fi)") { model.installWan() }
+                                    .buttonStyle(.bordered).disabled(model.busy || !model.qwenDiagnosticPassed)
+                            }
                             Button("Install FastWan from verified archive folder") { chooseWanArchives = true }
-                                .buttonStyle(.bordered).disabled(model.busy || !model.qwenPresent)
+                                .buttonStyle(.bordered).disabled(model.busy || !model.qwenDiagnosticPassed)
+                            if !model.qwenDiagnosticPassed { Text("Pass the local Qwen inference test before installing FastWan.").font(.caption2) }
                         }
                         Button("Test Qwen only") { model.testQwen() }
                             .buttonStyle(.borderedProminent).disabled(model.busy || !model.qwenPresent)
