@@ -1,0 +1,65 @@
+name: Preserve verified development model artifacts
+on:
+  push:
+    branches: [native-dual-model]
+    paths: ['.github/workflows/wan-preserve-artifacts.yml']
+  workflow_dispatch:
+    inputs:
+      artifact_ids:
+        description: 'Space-separated existing complete artifact IDs to preserve privately'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: wan-development-artifact-preservation
+  cancel-in-progress: false
+jobs:
+  preserve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RELEASE_TAG: native-model-development-staging
+      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18027862610 18028696551' }}
+    steps:
+      - name: Verify complete development artifacts and preserve them in an unpublished draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_IDS" =~ ^[0-9]+(\ [0-9]+)*$ ]]
+          mkdir staging
+          for id in $ARTIFACT_IDS; do
+            gh api "repos/$REPO/actions/artifacts/$id" > "staging/$id.json"
+            name=$(jq -er '.name' "staging/$id.json")
+            [[ "$name" =~ ^wan-(blocks-from-[0-9]+|t5-layer[0-9]+-and-reference-checkpoint|t5-layers[0-9]+-[0-9]+-and-reference-checkpoint|support-runtime|real-block00)$ ]]
+            jq -e '.expired == false and .size_in_bytes > 0 and .size_in_bytes < 2147483648' "staging/$id.json" >/dev/null
+            run=$(jq -er '.workflow_run.id' "staging/$id.json")
+            # Do not preserve incomplete intermediate files or unverified non-native runs.
+            gh api "repos/$REPO/actions/runs/$run" | jq -e '.head_branch=="native-dual-model"' >/dev/null
+            digest=$(jq -er '.digest | select(startswith("sha256:")) | sub("^sha256:";"")' "staging/$id.json")
+            file="staging/$name-$id.zip"
+            gh api "repos/$REPO/actions/artifacts/$id/zip" > "$file"
+            echo "$digest  $file" | sha256sum --check
+            unzip -tq "$file"
+            if [[ "$name" == wan-blocks-from-* ]]; then
+              unzip -p "$file" '*/conversion-manifest.json' | jq -e '.blocks | length == 5' >/dev/null
+            elif [[ "$name" == wan-t5-layer00-* ]]; then
+              unzip -p "$file" '*/T5Layer00.build.json' | jq -e '.all_int8_identical == true and .all_scales_carry_s == true and .vector_post_mul_for_rescaled == true' >/dev/null
+            fi
+          done
+          # Draft only; not published or advertised as an app release.
+          if ! gh release view "$RELEASE_TAG" --repo "$REPO" --json isDraft > staging/release.json 2>/dev/null; then
+            gh release create "$RELEASE_TAG" --repo "$REPO" --draft --target "$GITHUB_SHA" \
+              --title 'Internal model conversion staging — not an app release' \
+              --notes 'Unpublished, verified architecture-development artifacts only. No iPhone inference or app readiness claimed. Keep draft until acceptance.'
+            gh release view "$RELEASE_TAG" --repo "$REPO" --json isDraft > staging/release.json
+          fi
+          jq -e '.isDraft == true' staging/release.json >/dev/null
+          gh release upload "$RELEASE_TAG" staging/*.zip --repo "$REPO"
+          gh release view "$RELEASE_TAG" --repo "$REPO" --json isDraft,assets | jq '{isDraft,assets:[.assets[]|{name,size}]}'
