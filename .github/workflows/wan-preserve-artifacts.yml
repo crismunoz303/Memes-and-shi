@@ -26,7 +26,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RELEASE_TAG: native-model-development-staging
-      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18038751463' }}
+      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18054329096 18055806809' }}
     steps:
       - name: Verify complete development artifacts and preserve them in an unpublished draft
         shell: bash

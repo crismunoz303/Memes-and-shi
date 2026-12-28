@@ -2,7 +2,7 @@
   "schema": 1,
   "source_revision": "3e187042a324f6f5fb68fd22110a78725253de8f",
   "converter_revision": "a3b157ce8bab26a6690a9ad6169deaeca9d3110a",
-  "complete": false,
+  "complete": true,
   "artifacts": [
     {
       "kind": "blocks",
@@ -78,6 +78,18 @@
       "sha256": "5c8031aa614357ad239d97a0363efefad93c8b2b7dbe0bbdb78daf9c8f28aaa8",
       "start": 13,
       "end": 20
+    },
+    {
+      "kind": "t5",
+      "name": "wan-t5-layers21-23-and-reference-checkpoint-18054329096.zip",
+      "sha256": "168b49fc18055dc2f3094ab1fcce94a6128ebb658fc08b518f0623021665396d",
+      "start": 21,
+      "end": 23
+    },
+    {
+      "kind": "final",
+      "name": "wan-t5-final-runtime-18055806809.zip",
+      "sha256": "8524537d78c41e5b368bbcbe94b678a5419275ab5ae9082dee2edef7fe11ac75"
     }
   ]
 }
