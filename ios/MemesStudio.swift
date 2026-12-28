@@ -4,6 +4,8 @@ import PhotosUI
 import Photos
 import AVFoundation
 import AVKit
+import SceneKit
+import Metal
 import Vision
 import Speech
 import UniformTypeIdentifiers
@@ -338,11 +340,9 @@ enum MovieMaker {
         }
         var captions: [TimedWord] = []
         let words=info.timedWords
-        for start in stride(from:0,to:words.count,by:4) {
-            let group=Array(words[start..<min(start+4,words.count)])
-            if let first=group.first,let last=group.last {
-                captions.append(TimedWord(text:group.map { $0.text }.joined(separator:" "),start:first.start,end:max(last.end,first.start+0.25)))
-            }
+        for (i,word) in words.enumerated() {
+            let next=i+1<words.count ? words[i+1].start : word.end+0.15
+            captions.append(TimedWord(text:word.text,start:word.start,end:max(word.start+0.04,min(next,word.end+0.12))))
         }
         let silent=temp.appendingPathComponent("picture.mp4")
         let cues=captions
@@ -352,6 +352,54 @@ enum MovieMaker {
         try cancel.check()
         try await combineReference(silent:silent,source:source,output:output)
         try cancel.check();progress(1)
+    }
+    static func smokeTest() async throws {
+        let home=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+        let dir=home.appendingPathComponent("smoke",isDirectory:true)
+        try? FileManager.default.removeItem(at:dir)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        let story=Story(title:"Test conveyor",kind:"engineering",lines:["Build an automatic snack machine","It delivers a tiny snack"])
+        let token=Cancellation()
+        let tone=dir.appendingPathComponent("test.caf")
+        let format=AVAudioFormat(standardFormatWithSampleRate:24000,channels:1)!
+        let pcm=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:48000)!
+        pcm.frameLength=48000
+        if let data=pcm.floatChannelData?[0] {
+            for i in 0..<48000 { data[i]=0.13*sin(Float(i)*2*Float.pi*440/24000) }
+        }
+        do { let file=try AVAudioFile(forWriting:tone,settings:format.settings);try file.write(from:pcm) }
+        let beats=[Beat(line:story.lines[0],audio:tone,seconds:2,frames:48)]
+        let silent=dir.appendingPathComponent("source-picture.mp4")
+        let source=dir.appendingPathComponent("source.mp4")
+        try await Task.detached { try encode(story:story,beats:beats,url:silent,cancel:token){_ in} }.value
+        try await combine(silent:silent,beats:beats,output:source)
+        let info=ReferenceInfo(duration:2,labels:["machine"],transcript:"",recognizedText:"",timedWords:[TimedWord(text:"SNACK",start:0,end:0.9)])
+        let newStory=Story(title:"Test fridge",kind:"vehicle",lines:["A fridge with wheels","The car gets lost"])
+        let temp=dir.appendingPathComponent("variant",isDirectory:true)
+        try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true)
+        let output=dir.appendingPathComponent("reference-audio.mp4")
+        try await createWithReferenceAudio(story:newStory,source:source,info:info,temp:temp,output:output,cancel:token){_ in}
+        let result=AVURLAsset(url:output)
+        let duration=try await result.load(.duration).seconds
+        guard abs(duration-2)<0.15, let visual=try await result.loadTracks(withMediaType:.video).first,
+              let audio=try await result.loadTracks(withMediaType:.audio).first else { throw StudioError.message("Smoke test: export duration or tracks invalid.") }
+        let dimensions=try await visual.load(.naturalSize)
+        let audioDuration=try await audio.load(.timeRange).duration.seconds
+        guard dimensions.width==720,dimensions.height==1280,abs(audioDuration-2)<0.15 else {throw StudioError.message("Smoke test: dimensions or audio duration invalid.")}
+        let generator=AVAssetImageGenerator(asset:result)
+        generator.requestedTimeToleranceBefore = .zero;generator.requestedTimeToleranceAfter = .zero
+        let frame1=try generator.copyCGImage(at:CMTime(seconds:0.25,preferredTimescale:600),actualTime:nil)
+        let frame2=try generator.copyCGImage(at:CMTime(seconds:1.5,preferredTimescale:600),actualTime:nil)
+        guard let jpg1=UIImage(cgImage:frame1).jpegData(compressionQuality:0.9),
+              let jpg2=UIImage(cgImage:frame2).jpegData(compressionQuality:0.9),jpg1 != jpg2,
+              jpg1.count>8000,jpg2.count>8000 else {throw StudioError.message("Smoke test: frames blank or unchanged.")}
+        try jpg1.write(to:dir.appendingPathComponent("frame-1.jpg"))
+        try jpg2.write(to:dir.appendingPathComponent("frame-2.jpg"))
+        // A second path uses the system narrator and production encoder.
+        let voiceDir=dir.appendingPathComponent("voice",isDirectory:true)
+        try FileManager.default.createDirectory(at:voiceDir,withIntermediateDirectories:true)
+        try await create(story:Story(title:"Voice test",kind:"food",lines:["A snack arrives."]),temp:voiceDir,output:dir.appendingPathComponent("original-voice.mp4"),cancel:token){_ in}
+        try Data("PASS: 3D render, original voice, reference audio, MP4 tracks, dimensions, duration and changing frames".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
     }
     private static func encode(story:Story, beats:[Beat], url:URL, cancel:Cancellation, referenceCaptions:[TimedWord]?=nil, progress:(Double)->Void) throws {
         let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)
@@ -370,6 +418,7 @@ enum MovieMaker {
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? StudioError.message("Could not start video encoder.") }
         writer.startSession(atSourceTime:.zero)
+        let world = try SceneEngine(kind: story.kind)
         var index=0
         let total=beats.reduce(0){$0+$1.frames}
         do {
@@ -390,10 +439,15 @@ enum MovieMaker {
                         defer { CVPixelBufferUnlockBaseAddress(buffer,[]) }
                         guard let ctx=CGContext(data:CVPixelBufferGetBaseAddress(buffer),width:width,height:height,bitsPerComponent:8,bytesPerRow:CVPixelBufferGetBytesPerRow(buffer),space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipFirst.rawValue|CGBitmapInfo.byteOrder32Big.rawValue) else { throw StudioError.message("Could not draw frame.") }
                         ctx.translateBy(x:0,y:CGFloat(height));ctx.scaleBy(x:1,y:-1)
-                        UIGraphicsPushContext(ctx)
                         let timestamp=Double(index)/Double(fps)
-                        let cue=referenceCaptions.map { items in items.first(where: { timestamp >= $0.start && timestamp <= $0.end })?.text.uppercased() ?? "" }
-                        Artwork.draw(ctx,story:story,scene:scene,phase:Double(frame)/Double(beat.frames),line:beat.line,totalScenes:beats.count,captionOverride:cue)
+                        let phase=Double(frame)/Double(beat.frames)
+                        let words=beat.line.split(separator:" ").map(String.init)
+                        let word=words.isEmpty ? "" : words[min(words.count-1,Int(phase*Double(words.count)))].uppercased()
+                        let subtitle=referenceCaptions.map { items in items.first(where: { timestamp >= $0.start && timestamp <= $0.end })?.text.uppercased() ?? "" } ?? word
+                        let picture=try world.render(beat:scene,phase:phase,time:timestamp,line:beat.line,caption:subtitle)
+                        UIGraphicsPushContext(ctx)
+                        picture.draw(in:CGRect(x:0,y:0,width:width,height:height))
+                        Artwork.label(subtitle,CGRect(x:60,y:890,width:600,height:184),61,0xffffff,.black,outline:true)
                         UIGraphicsPopContext()
                         guard adaptor.append(buffer,withPresentationTime:CMTime(value:Int64(index),timescale:Int32(fps))) else { throw writer.error ?? StudioError.message("Could not append frame.") }
                     }
@@ -419,7 +473,9 @@ enum MovieMaker {
         let sourceDuration=try await original.load(.duration)
         let limit=CMTimeMinimum(duration,sourceDuration)
         let trackRange=try await sourceAudio.load(.timeRange)
-        let valid=CMTimeRangeGetIntersection(trackRange,CMTimeRange(start:.zero,duration:limit))
+        let start=CMTimeMaximum(.zero,trackRange.start)
+        let end=CMTimeMinimum(limit,CMTimeAdd(trackRange.start,trackRange.duration))
+        let valid=CMTimeRange(start:start,duration:CMTimeSubtract(end,start))
         guard valid.duration.seconds.isFinite,valid.duration.seconds>0 else { throw StudioError.message("The uploaded audio could not be aligned.") }
         try video.insertTimeRange(CMTimeRange(start:.zero,duration:limit),of:sourceVideo,at:.zero)
         try audio.insertTimeRange(valid,of:sourceAudio,at:valid.start)
@@ -471,169 +527,223 @@ enum Artwork {
     static func color(_ hex: UInt32) -> UIColor {
         UIColor(red:CGFloat((hex>>16)&255)/255,green:CGFloat((hex>>8)&255)/255,blue:CGFloat(hex&255)/255,alpha:1)
     }
-    static func fill(_ c:CGContext,_ r:CGRect,_ hex:UInt32,_ radius:CGFloat=0) {
-        c.setFillColor(color(hex).cgColor)
-        if radius>0 { c.addPath(UIBezierPath(roundedRect:r,cornerRadius:radius).cgPath);c.fillPath() }
-        else { c.fill(r) }
-    }
-    static func oval(_ c:CGContext,_ r:CGRect,_ hex:UInt32) { c.setFillColor(color(hex).cgColor);c.fillEllipse(in:r) }
-    static func polygon(_ c:CGContext,_ points:[CGPoint],_ hex:UInt32) {
-        guard let first=points.first else{return}
-        c.beginPath();c.move(to:first);points.dropFirst().forEach{c.addLine(to:$0)};c.closePath()
-        c.setFillColor(color(hex).cgColor);c.fillPath()
-    }
-    static func line(_ c:CGContext,_ a:CGPoint,_ b:CGPoint,_ h:UInt32,_ width:CGFloat) {
-        c.setStrokeColor(color(h).cgColor);c.setLineWidth(width);c.setLineCap(.round);c.move(to:a);c.addLine(to:b);c.strokePath()
-    }
     static func label(_ text:String,_ rect:CGRect,_ size:CGFloat,_ hex:UInt32=0xffffff,_ weight:UIFont.Weight = .heavy,outline:Bool=false) {
         let p=NSMutableParagraphStyle();p.alignment = .center;p.lineBreakMode = .byWordWrapping
         var attrs:[NSAttributedString.Key:Any]=[.font:UIFont.systemFont(ofSize:size,weight:weight),.foregroundColor:color(hex),.paragraphStyle:p]
         if outline { attrs[.strokeColor]=color(0x09121e);attrs[.strokeWidth] = -4.5 }
         (text as NSString).draw(with:rect,options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:attrs,context:nil)
     }
-    static func box(_ c:CGContext,x:CGFloat,y:CGFloat,w:CGFloat,h:CGFloat,depth:CGFloat,front:UInt32,top:UInt32,side:UInt32) {
-        let d=depth
-        polygon(c,[CGPoint(x:x,y:y),CGPoint(x:x+d,y:y-d*0.65),CGPoint(x:x+w+d,y:y-d*0.65),CGPoint(x:x+w,y:y)],top)
-        polygon(c,[CGPoint(x:x+w,y:y),CGPoint(x:x+w+d,y:y-d*0.65),CGPoint(x:x+w+d,y:y+h-d*0.65),CGPoint(x:x+w,y:y+h)],side)
-        fill(c,CGRect(x:x,y:y,width:w,height:h),front,7)
+}
+
+// Original real-time 3D scene library. No reference pixels or creator assets are used.
+final class SceneEngine {
+    private let scene = SCNScene()
+    private let renderer: SCNRenderer
+    private let camera = SCNNode()
+    private let target = SCNNode()
+    private let actors: [SCNNode]
+    private let leftArms: [SCNNode]
+    private let rightArms: [SCNNode]
+    private let eyes: [[SCNNode]]
+    private let mouths: [SCNNode]
+    private let props = SCNNode()
+    private let payload = SCNNode()
+    private let moving = SCNNode()
+    private let kind: String
+    private var lastBeat = -1
+    private var storyLine = ""
+
+    private static func material(_ hex: UInt32, metal: CGFloat = 0, rough: CGFloat = 0.65) -> SCNMaterial {
+        let m=SCNMaterial();m.diffuse.contents=Artwork.color(hex)
+        m.lightingModel = .physicallyBased;m.metalness.contents=metal;m.roughness.contents=rough
+        return m
     }
-    static func human(_ c:CGContext,x:CGFloat,y:CGFloat,scale:CGFloat,shirt:UInt32,phase:Double,excited:Bool) {
-        c.saveGState();c.translateBy(x:x,y:y);c.scaleBy(x:scale,y:scale)
-        let bounce=CGFloat(sin(phase*Double.pi*4))*4
-        c.translateBy(x:0,y:bounce)
-        oval(c,CGRect(x:-73,y:150,width:146,height:20),0x3c4854)
-        line(c,CGPoint(x:-22,y:95),CGPoint(x:-31,y:146),0x273344,25)
-        line(c,CGPoint(x:22,y:95),CGPoint(x:32,y:146),0x273344,25)
-        fill(c,CGRect(x:-52,y:140,width:41,height:15),0xf2f1e9,6)
-        fill(c,CGRect(x:13,y:140,width:41,height:15),0xf2f1e9,6)
-        box(c,x:-43,y:5,w:86,h:95,depth:12,front:shirt,top:0xffa93e,side:0x603321)
-        let armLift=excited ? CGFloat(60+sin(phase*10)*15) : CGFloat(16+sin(phase*8)*10)
-        line(c,CGPoint(x:-40,y:22),CGPoint(x:-72,y:65-armLift),shirt,19)
-        line(c,CGPoint(x:40,y:22),CGPoint(x:76,y:65-armLift),shirt,19)
-        oval(c,CGRect(x:-82,y:55-armLift,width:20,height:20),0xf0b67b)
-        oval(c,CGRect(x:64,y:55-armLift,width:20,height:20),0xf0b67b)
-        fill(c,CGRect(x:-14,y:-10,width:28,height:22),0xe1a66e,5)
-        fill(c,CGRect(x:-50,y:-88,width:100,height:88),0xf2bb83,28)
-        fill(c,CGRect(x:-51,y:-91,width:102,height:27),0x26323d,12)
-        fill(c,CGRect(x:-51,y:-80,width:18,height:40),0x26323d,9)
-        oval(c,CGRect(x:-31,y:-55,width:25,height:26),0xffffff)
-        oval(c,CGRect(x:8,y:-55,width:25,height:26),0xffffff)
-        oval(c,CGRect(x:-22,y:-45,width:11,height:12),0x12202d)
-        oval(c,CGRect(x:17,y:-45,width:11,height:12),0x12202d)
-        fill(c,CGRect(x:-10,y:-31,width:18,height:12),0xd79a66,5)
-        oval(c,CGRect(x:-17,y:-12,width:34,height:excited ? 19:7),0x593738)
-        c.restoreGState()
+    private static func part(_ g: SCNGeometry, _ hex: UInt32, _ x: Float, _ y: Float, _ z: Float, _ parent: SCNNode, metal: CGFloat = 0) -> SCNNode {
+        g.materials=[material(hex,metal:metal)]
+        let n=SCNNode(geometry:g);n.position=SCNVector3(x,y,z);parent.addChildNode(n);return n
     }
-    static func wheel(_ c:CGContext,_ x:CGFloat,_ y:CGFloat,_ phase:Double,_ r:CGFloat=38) {
-        oval(c,CGRect(x:x-r,y:y-r,width:r*2,height:r*2),0x172435)
-        oval(c,CGRect(x:x-r*0.7,y:y-r*0.7,width:r*1.4,height:r*1.4),0x8597a7)
-        for i in 0..<5 {
-            let a=CGFloat(Double(i)*Double.pi*2/5+phase*10)
-            line(c,CGPoint(x:x,y:y),CGPoint(x:x+cos(a)*r*0.58,y:y+sin(a)*r*0.58),0xe7ecf0,5)
+    @discardableResult private static func box(_ parent: SCNNode,_ x:Float,_ y:Float,_ z:Float,_ w:CGFloat,_ h:CGFloat,_ d:CGFloat,_ hex:UInt32,_ round:CGFloat=0.08) -> SCNNode {
+        part(SCNBox(width:w,height:h,length:d,chamferRadius:round),hex,x,y,z,parent)
+    }
+    @discardableResult private static func ball(_ parent:SCNNode,_ x:Float,_ y:Float,_ z:Float,_ radius:CGFloat,_ hex:UInt32,_ sx:Float=1,_ sy:Float=1,_ sz:Float=1) -> SCNNode {
+        let g=SCNSphere(radius:radius);g.segmentCount=18
+        let n=part(g,hex,x,y,z,parent);n.scale=SCNVector3(sx,sy,sz);return n
+    }
+    @discardableResult private static func cyl(_ parent:SCNNode,_ x:Float,_ y:Float,_ z:Float,_ r:CGFloat,_ h:CGFloat,_ hex:UInt32) -> SCNNode {
+        let g=SCNCylinder(radius:r,height:h);g.radialSegmentCount=20;return part(g,hex,x,y,z,parent)
+    }
+    private static func actor(_ skin:UInt32,_ shirt:UInt32,_ hair:UInt32) -> (SCNNode,SCNNode,SCNNode,[SCNNode],SCNNode) {
+        let n=SCNNode()
+        // Rounded stylized clay figures with shoes, stitched sweatshirt, glasses-free faces.
+        for s:Float in [-1,1] {
+            box(n,s*0.23,0.38,0,0.36,0.68,0.37,0x29364b,0.10)
+            box(n,s*0.23,0.12,0.10,0.39,0.22,0.57,0xeee6d3,0.10)
         }
-        oval(c,CGRect(x:x-7,y:y-7,width:14,height:14),0x192938)
+        box(n,0,1.04,0,0.98,0.94,0.55,shirt,0.21)
+        box(n,0,0.76,0.279,0.48,0.22,0.065,shirt,0.07)
+        for s:Float in [-1,1] { box(n,s*0.14,1.27,0.30,0.035,0.28,0.035,0xeae5de,0.012) }
+        ball(n,0,1.48,-0.16,0.39,shirt,1.15,0.68,0.7)
+        cyl(n,0,1.49,0,0.19,0.22,skin)
+        ball(n,0,1.90,0,0.56,skin,1,1.02,0.86)
+        for s:Float in [-1,1] { ball(n,s*0.52,1.9,0.02,0.12,skin,0.82,1.15,0.72) }
+        // Original chunky swept hair of asymmetrical rounded forms.
+        ball(n,0,2.29,-0.08,0.48,hair,1.10,0.48,1.03)
+        for i in 0..<5 {
+            let x=Float(i-2)*0.18
+            let tuft=ball(n,x,2.25+Float(i%2)*0.07,0.25,0.17,hair,1.15,1.05,0.70)
+            tuft.eulerAngles.z=Float(i-2)*0.17
+        }
+        var eyeNodes:[SCNNode]=[]
+        for s:Float in [-1,1] {
+            let e=SCNNode();e.position=SCNVector3(s*0.20,1.96,0.43);n.addChildNode(e)
+            ball(e,0,0,0,0.155,0xfff9ec,1.06,0.95,0.42)
+            ball(e,0.016,0,0.058,0.098,0x2c2025,0.95,1,0.42)
+            ball(e,-0.015,0.035,0.09,0.029,0xffffff,1,1,0.45)
+            let b=box(n,s*0.20,2.14,0.43,0.27,0.065,0.065,hair,0.025);b.eulerAngles.z=s*0.11
+            eyeNodes.append(e)
+        }
+        ball(n,0,1.81,0.49,0.12,skin,0.77,0.75,0.7)
+        let mouth=ball(n,0,1.68,0.425,0.135,0x43262c,1.0,0.35,0.40)
+        func arm(_ s:Float)->SCNNode {
+            let pivot=SCNNode();pivot.position=SCNVector3(s*0.51,1.35,0);n.addChildNode(pivot)
+            box(pivot,0,-0.25,0,0.31,0.58,0.33,shirt,0.14)
+            ball(pivot,0,-0.56,0,0.16,skin,0.86,1.13,0.81)
+            return pivot
+        }
+        return (n,arm(-1),arm(1),eyeNodes,mouth)
     }
-    static func food(_ c:CGContext,_ x:CGFloat,_ y:CGFloat,_ phase:Double) {
-        oval(c,CGRect(x:x-35,y:y+18,width:70,height:15),0xced6de)
-        box(c,x:x-27,y:y-5,w:54,h:23,depth:10,front:0xe8a149,top:0xffdb80,side:0xb45b31)
-        fill(c,CGRect(x:x-28,y:y-5,width:57,height:6),0xbb3b27,2)
+    init(kind:String) throws {
+        self.kind=kind
+        guard let gpu=MTLCreateSystemDefaultDevice() else { throw StudioError.message("3D rendering requires a Metal device.") }
+        renderer=SCNRenderer(device:gpu,options:nil)
+        let a=Self.actor(0xb97750,0x297f8a,0x33263c)
+        let b=Self.actor(0xe9b37b,0xf2a446,0x54362d)
+        actors=[a.0,b.0];leftArms=[a.1,b.1];rightArms=[a.2,b.2];eyes=[a.3,b.3];mouths=[a.4,b.4]
+        scene.background.contents=Artwork.color(0x9a83aa)
+        let floor=SCNFloor();floor.reflectivity=0.03;_ = Self.part(floor,0x9990ac,0,0,0,scene.rootNode)
+        for i in -4...4 {
+            for j in 0..<2 {
+                let x=Float(i)*1.5, z:Float = -5.2-Float(j)*2.5
+                let h=CGFloat(2.7+Double(abs(i*7+j*3)%5)*0.65)
+                Self.box(scene.rootNode,x,Float(h/2),z,1.23,h,1.12,j==0 ? 0x3b486a:0x566187,0.035)
+                for k in 0..<Int(h/0.48) {
+                    for col:Float in [-0.30,0.30] {
+                        Self.box(scene.rootNode,x+col,0.35+Float(k)*0.45,z+0.57,0.29,0.22,0.025,(k+i+j)%3==0 ? 0xf3c28b:0x7089a5,0.015)
+                    }
+                }
+            }
+        }
+        // A stylized workshop plaza: bench, tool cart and contrasting colored rail.
+        Self.box(scene.rootNode,0,0.18,-2.5,8.5,0.36,0.22,0x424767)
+        for i in -4...4 { Self.box(scene.rootNode,Float(i),0.70,-2.5,0.09,1.05,0.10,0x555d79,0.02) }
+        Self.box(scene.rootNode,0,1.16,-2.5,8.5,0.10,0.12,0x6d6c8e,0.02)
+        for a in actors {scene.rootNode.addChildNode(a)}
+        scene.rootNode.addChildNode(props);props.addChildNode(payload);props.addChildNode(moving)
+        camera.camera=SCNCamera();camera.camera?.fieldOfView=39;camera.camera?.zFar=70
+        scene.rootNode.addChildNode(camera);scene.rootNode.addChildNode(target)
+        let look=SCNLookAtConstraint(target:target);look.isGimbalLockEnabled=true;camera.constraints=[look]
+        func light(_ type:SCNLight.LightType,_ color:UInt32,_ intensity:CGFloat,_ pos:SCNVector3)->SCNNode {
+            let n=SCNNode();let l=SCNLight();l.type=type;l.color=Artwork.color(color);l.intensity=intensity;n.light=l;n.position=pos;scene.rootNode.addChildNode(n);return n
+        }
+        _=light(.ambient,0xc1cced,430,SCNVector3Zero)
+        let key=light(.directional,0xffdfaf,1250,SCNVector3(3,7,5));key.eulerAngles=SCNVector3(-0.8,0.45,0)
+        key.light?.castsShadow=true;key.light?.shadowRadius=4;key.light?.shadowMapSize=CGSize(width:1024,height:1024);key.light?.shadowColor=UIColor.black.withAlphaComponent(0.45)
+        let fill=light(.directional,0xb8c9ff,540,SCNVector3(-5,5,1));fill.eulerAngles=SCNVector3(-0.5,-0.9,0)
+        let rim=light(.directional,0xffab77,550,SCNVector3(1,5,-5));rim.eulerAngles=SCNVector3(-0.6,3.0,0)
+        renderer.scene=scene;renderer.pointOfView=camera
     }
-    static func prop(_ c:CGContext, kind:String,scene:Int,phase:Double,line text:String) {
-        let x:CGFloat=208,y:CGFloat=655
-        let p=CGFloat(phase)
-        switch kind {
+    private func buildProps(_ line:String,_ beat:Int) {
+        payload.childNodes.forEach{$0.removeFromParentNode()};moving.childNodes.forEach{$0.removeFromParentNode()}
+        let s=line.lowercased()
+        func has(_ words:[String])->Bool { words.contains{ s.contains($0) } }
+        let style:String
+        if has(["fridge","refrigerator"]) {style="fridge"}
+        else if has(["phone","alarm","clock","screen"]) {style="phone"}
+        else if has(["bed","couch","seat","chair"]) {style="seat"}
+        else if has(["pizza","food","lunch","dinner","snack","nugget","fries","restaurant","kitchen"]) {style="food"}
+        else if has(["car","wheel","airport","flight","vehicle"]) {style="vehicle"}
+        else if has(["elevator","machine","conveyor","build","motor","tool"]) {style="engineering"}
+        else {style=kind}
+        switch style {
+        case "fridge":
+            Self.box(payload,0,1.02,0,1.15,1.92,0.85,0xcddfeb,0.12)
+            Self.box(payload,0,0.75,0.44,1.04,1.1,0.08,0xeaf0ef)
+            Self.box(payload,0,1.68,0.44,1.04,0.65,0.08,0xb9c8df)
+            Self.box(payload,0.39,1.04,0.52,0.06,0.50,0.06,0x384d69)
+        case "phone":
+            Self.box(payload,0,1.08,0,1.03,1.83,0.23,0x35384a,0.10)
+            Self.box(payload,0,1.10,0.14,0.89,1.55,0.03,0x71b9c1,0.045)
+            for j in 0..<6 {Self.box(payload,Float(j%2)*0.34-0.17,0.63+Float(j/2)*0.36,0.17,0.26,0.25,0.04,j%2==0 ? 0xffd88f:0xf1f0da,0.045)}
+        case "seat":
+            Self.box(payload,0,0.52,0,1.9,0.76,0.84,0x577aa2,0.18)
+            Self.box(payload,0,1.06,-0.36,1.9,0.66,0.32,0x779ac0,0.13)
+            for x:Float in [-0.84,0.84] {Self.box(payload,x,0.86,0.03,0.20,0.52,0.88,0x779ac0,0.10)}
         case "food":
-            box(c,x:x,y:y,w:290,h:118,depth:55,front:0xe9e0c4,top:0xffe8af,side:0xb78e56)
-            box(c,x:x+12,y:y-95,w:250,h:90,depth:30,front:0x283744,top:0x597183,side:0x192331)
-            fill(c,CGRect(x:x+31,y:y-83,width:134,height:63),0x0c1924,9)
-            fill(c,CGRect(x:x+185,y:y-77,width:50,height:18),0x78d8c1,3)
-            for n in 0..<min(scene+1,5) { food(c,x+40+CGFloat(n)*54,y-108+CGFloat(sin(phase*6+Double(n)))*3,phase) }
-            if scene>1 {
-                box(c,x:x-13,y:y-160,w:310,h:26,depth:20,front:0xe0433c,top:0xffb24c,side:0xa2252d)
-                for n in 0..<min(3,scene) { fill(c,CGRect(x:x+40+CGFloat(n)*80,y:y+26,width:46,height:70),0x394a51,5) }
+            Self.box(payload,0,0.50,0,1.86,0.82,0.78,0x466579,0.10)
+            Self.box(payload,0,0.99,0,2.02,0.17,0.9,0xd8ab80,0.07)
+            for j in 0..<3 {
+                let x=Float(j-1)*0.56
+                Self.cyl(moving,x,1.10,0,0.22,0.05,0xeae9e0)
+                Self.cyl(moving,x,1.18,0,0.18,0.09,0xf6b15a)
+                Self.cyl(moving,x,1.24,0,0.15,0.04,0xa96035)
+                Self.cyl(moving,x,1.30,0,0.17,0.09,0xf6c879)
             }
         case "vehicle":
-            box(c,x:x-21,y:y,w:288,h:105,depth:50,front:0xf04d38,top:0xff9862,side:0x982d30)
-            box(c,x:x+62,y:y-80,w:144,h:82,depth:42,front:0x74c8cf,top:0xc0eff1,side:0x2f7686)
-            wheel(c,x+25,y+108,phase);wheel(c,x+218,y+108,phase)
-            if scene>0 { fill(c,CGRect(x:x-3,y:y+24,width:46,height:28),0xfde6a0,7) }
-            if scene>1 {
-                box(c,x:x+108,y:y-143,w:52,h:55,depth:20,front:0x2b374b,top:0x58697c,side:0x182331)
-                oval(c,CGRect(x:x+125,y:y-135,width:18,height:18),0x61e3b0)
-            }
-            if scene>2 { box(c,x:x+255,y:y-13,w:73,h:92,depth:22,front:0xe4b658,top:0xffdd91,side:0xb28239) }
-        case "phone":
-            box(c,x:x+48,y:y-125,w:178,h:246,depth:28,front:0x26374e,top:0x687e92,side:0x122238)
-            fill(c,CGRect(x:x+63,y:y-110,width:148,height:205),0x82d9d3,14)
-            for n in 0..<min(3+scene,8) {
-                fill(c,CGRect(x:x+78+CGFloat(n%2)*63,y:y-86+CGFloat(n/2)*40,width:50,height:27),n.isMultiple(of:2) ? 0xffffff:0xed775a,7)
-            }
-            if scene>1 { for n in 0..<scene { let a=Double(n)*1.4+phase*1.3
-                oval(c,CGRect(x:x+CGFloat(cos(a))*147+110,y:y+CGFloat(sin(a))*125-32,width:30,height:30),0xffd35a)
+            Self.box(payload,0,0.55,0,1.72,0.64,0.86,0xec7b58,0.16)
+            Self.box(payload,-0.04,1.02,0,0.86,0.56,0.73,0xe0a173,0.14)
+            Self.box(payload,-0.04,1.05,0.37,0.68,0.37,0.045,0x8dc8d1,0.07)
+            for x:Float in [-0.59,0.59] {for z:Float in [-0.45,0.45] {
+                let w=Self.cyl(moving,x,0.30,z,0.26,0.16,0x262938);w.eulerAngles.x=Float.pi/2
+                let hub=Self.cyl(moving,x,0.30,z+(z>0 ? 0.09 : -0.09),0.13,0.035,0xa7b5c5);hub.eulerAngles.x=Float.pi/2
             }}
         case "house":
-            box(c,x:x,y:y-57,w:265,h:175,depth:64,front:0xe6d7b6,top:0xffe7bb,side:0xb49c7f)
-            polygon(c,[CGPoint(x:x-18,y:y-55),CGPoint(x:x+130,y:y-170),CGPoint(x:x+281,y:y-55)],0xd95743)
-            fill(c,CGRect(x:x+97,y:y+22,width:69,height:95),0x6a5845,4)
-            for n in 0..<min(4,scene+1) { fill(c,CGRect(x:x+20+CGFloat(n%2)*180,y:y-34+CGFloat(n/2)*64,width:39,height:41),0x83cfe0,4) }
-        case "comedy":
-            box(c,x:x-25,y:y+5,w:324,h:86,depth:50,front:0xb65a42,top:0xf7a570,side:0x76382e)
-            box(c,x:x-25,y:y-81,w:324,h:83,depth:36,front:0xcd684e,top:0xf9a482,side:0x8e3d35)
-            for n in 0..<min(scene+1,4) {
-                box(c,x:x+CGFloat(n)*74,y:y-36,w:58,h:39,depth:17,front:0xf1c77f,top:0xffe2ad,side:0x9b7d51)
-            }
-            if scene>1 { box(c,x:x+79,y:y-179,w:150,h:78,depth:18,front:0x203349,top:0x4d6479,side:0x132234)
-                fill(c,CGRect(x:x+94,y:y-165,width:120,height:48),0x77d7cb,6) }
+            Self.box(payload,0,0.72,0,1.5,1.4,0.9,0xffd69c,0.04)
+            let roof=Self.part(SCNPyramid(width:1.8,height:0.72,length:1.15),0xc97162,0,1.82,0,payload);roof.eulerAngles.y=0
+            Self.box(payload,0,0.36,0.46,0.42,0.70,0.045,0x74585c)
         default:
-            box(c,x:x-25,y:y+26,w:319,h:69,depth:48,front:0x526a80,top:0xa7c0c9,side:0x31475b)
-            let num=min(3+scene,7)
-            for j in 0..<num {
-                let offset=CGFloat(j)*38
-                fill(c,CGRect(x:x-3+offset,y:y+10,width:30,height:24),j.isMultiple(of:2) ? 0x274153:0x6d8e9a,6)
-            }
-            food(c,x+20+p*232,y-3,phase)
-            if scene>0 { box(c,x:x+40,y:y-83,w:100,h:92,depth:24,front:0xf4c950,top:0xffe18a,side:0xba963d) }
-            if scene>1 {
-                box(c,x:x+170,y:y-122,w:71,h:132,depth:26,front:0x58b9b9,top:0xa4eee1,side:0x28747c)
-                fill(c,CGRect(x:x+186,y:y-103+CGFloat(sin(phase*6))*24,width:42,height:28),0xe8ffda,4)
-                line(c,CGPoint(x:x+200,y:y-122),CGPoint(x:x+200,y:y-180),0x34596a,9)
-                oval(c,CGRect(x:x+184,y:y-194,width:30,height:30),0xff6d42)
-            }
-            if scene>2 { box(c,x:x-27,y:y-145,w:80,h:80,depth:20,front:0xe57755,top:0xffc192,side:0x9f443b);wheel(c,x+13,y-104,phase,23) }
-            if scene>3 { box(c,x:x+91,y:y-227,w:88,h:65,depth:23,front:0xf0b947,top:0xffe09a,side:0xc18936) }
+            Self.box(payload,0,0.50,0,1.85,0.85,0.77,0x63869d,0.07)
+            for j in 0..<6 { Self.box(payload,Float(j)*0.29-0.73,0.99,0,0.25,0.12,0.77,j%2==0 ? 0x48566b:0x90a2ad,0.025) }
+            Self.box(payload,0.52,1.42,-0.10,0.65,0.83,0.65,0xf3b45c,0.11)
+            Self.cyl(payload,0.52,1.91,-0.10,0.08,0.28,0x505c72)
+            Self.ball(payload,0.52,2.10,-0.10,0.13,0xe86d62)
+            Self.box(moving,-0.60,1.19,0,0.43,0.32,0.40,0x83c9b9,0.06)
+        }
+        if beat>0 {
+            for i in 0..<min(beat,3) {Self.box(payload,0.88+Float(i)*0.18,0.16+Float(i)*0.13,-0.55,0.20,0.25,0.28,0xe9af66,0.04)}
         }
     }
-    static func draw(_ c:CGContext,story:Story,scene:Int,phase:Double,line text:String,totalScenes:Int,captionOverride:String?=nil) {
-        fill(c,CGRect(x:0,y:0,width:720,height:1280),0x111d2e)
-        let palette:[UInt32]=[0x253b52,0x2d4860,0x343e59,0x3c4057,0x334d55,0x253b52]
-        let backdrop=palette[scene%palette.count]
-        fill(c,CGRect(x:0,y:0,width:720,height:790),backdrop)
-        fill(c,CGRect(x:52,y:165,width:616,height:410),0x304c65,22)
-        for i in 0..<5 {
-            line(c,CGPoint(x:74+CGFloat(i)*142,y:180),CGPoint(x:74+CGFloat(i)*142,y:558),0x416079,3)
+    func render(beat:Int,phase:Double,time:Double,line:String,caption:String) throws -> UIImage {
+        if beat != lastBeat || line != storyLine {buildProps(line,beat);lastBeat=beat;storyLine=line}
+        let local=Float(phase),t=Float(time)
+        actors[0].position=SCNVector3(-1.42,0,0.10)
+        actors[1].position=SCNVector3(1.43,0,-0.05);actors[1].isHidden=beat==0 && phase<0.34
+        actors[0].eulerAngles.y=0.36+0.16*sin(t*1.7)
+        actors[1].eulerAngles.y = -0.40+0.15*sin(t*1.6+1)
+        for i in 0..<2 {
+            actors[i].position.y=0.025+0.04*abs(sin(t*3+Float(i)))
+            leftArms[i].eulerAngles.z = -0.19-0.25*abs(sin(t*2+Float(i)))
+            rightArms[i].eulerAngles.z = 0.20+0.30*abs(sin(t*3+Float(i)))
+            rightArms[i].eulerAngles.x = -0.50-0.45*sin(t*2+Float(i))
+            let blink=(time+Double(i)*0.8).truncatingRemainder(dividingBy:3.7)<0.10
+            for e in eyes[i] {e.scale.y=blink ? 0.10:1}
+            mouths[i].scale.y=0.18+0.36*abs(sin(t*11+Float(i)*1.8))
         }
-        for i in 0..<3 { line(c,CGPoint(x:65,y:238+CGFloat(i)*128),CGPoint(x:650,y:238+CGFloat(i)*128),0x416079,3) }
-        polygon(c,[CGPoint(x:0,y:690),CGPoint(x:720,y:690),CGPoint(x:720,y:1280),CGPoint(x:0,y:1280)],0x718b8c)
-        for i in -3...6 { line(c,CGPoint(x:360+CGFloat(i)*50,y:690),CGPoint(x:360+CGFloat(i)*185,y:1280),0x59747b,2) }
-        for i in 0..<6 { let y:CGFloat=690+CGFloat(i*i)*17;line(c,CGPoint(x:0,y:y),CGPoint(x:720,y:y),0x59747b,2) }
-        let zoom=CGFloat(1+0.022*sin(phase*Double.pi))
-        c.saveGState();c.translateBy(x:360,y:700);c.scaleBy(x:zoom,y:zoom);c.translateBy(x:-360,y:-700)
-        oval(c,CGRect(x:155,y:747,width:440,height:63),0x4c686f)
-        human(c,x:113,y:595,scale:1.05,shirt:0xee7348,phase:phase,excited:scene>0)
-        if scene>0 { human(c,x:580,y:611,scale:0.92,shirt:0x5e8ce5,phase:phase+0.35,excited:scene>1) }
-        prop(c,kind:story.kind,scene:scene,phase:phase,line:text)
-        c.restoreGState()
-        fill(c,CGRect(x:35,y:63,width:650,height:5),0x4e6478,2)
-        fill(c,CGRect(x:35,y:63,width:650*(CGFloat(scene)+CGFloat(phase))/CGFloat(max(totalScenes,1)),height:5),0xffc45e,2)
-        if scene==0 && phase<0.22 {
-            label(story.title.uppercased(),CGRect(x:56,y:105,width:608,height:154),44,0xffffff,.black,outline:true)
+        props.position=SCNVector3(0,0,0.35)
+        props.eulerAngles.y=0.14*sin(t*1.5)
+        moving.position.x=0.12*sin(t*2.6)
+        moving.position.y=0.10*abs(sin(t*2.4))
+        // Video editorial cuts: wide setup, reaction, object insert, second reaction.
+        let cut=(Int(time/2.15)+beat)%4
+        switch cut {
+        case 1: target.position=SCNVector3(-1.10,1.65,0.12);camera.position=SCNVector3(-0.95+0.12*local,2.05,4.25)
+        case 2: target.position=SCNVector3(0,1.02,0.30);camera.position=SCNVector3(2.15,2.05,4.30-0.18*local)
+        case 3: target.position=SCNVector3(1.0,1.56,0);camera.position=SCNVector3(1.8,2.1,4.45)
+        default: target.position=SCNVector3(0,1.24,0);camera.position=SCNVector3(0.55-0.25*local,2.35,7.4)
         }
-        let words=text.split(separator:" ").map(String.init)
-        let groups=max(1,(words.count+3)/4)
-        let group=min(groups-1,Int(phase*Double(groups)))
-        let start=min(words.count,group*4)
-        let caption=words.dropFirst(start).prefix(4).joined(separator:" ").uppercased()
-        label(captionOverride ?? caption,CGRect(x:62,y:925,width:596,height:190),51,0xffffff,.black,outline:true)
+        let size=CGSize(width:MovieMaker.width,height:MovieMaker.height)
+        let picture=renderer.snapshot(atTime:time,with:size,antialiasingMode:.multisampling2X)
+        guard picture.cgImage != nil else {throw StudioError.message("3D renderer did not return a frame.")}
+        return picture
     }
 }
 
@@ -832,5 +942,15 @@ struct StudioView:View {
     }
 }
 @main struct MemesStudioApp:App {
-    var body:some Scene { WindowGroup { StudioView() } }
+    var body:some Scene { WindowGroup {
+        StudioView().task {
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                do { try await MovieMaker.smokeTest() }
+                catch {
+                    let file=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("smoke-result.txt")
+                    try? Data(("FAIL: "+error.localizedDescription).utf8).write(to:file)
+                }
+            }
+        }
+    } }
 }
