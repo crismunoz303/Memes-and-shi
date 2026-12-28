@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "source_revision": "3e187042a324f6f5fb68fd22110a78725253de8f",
+  "converter_revision": "a3b157ce8bab26a6690a9ad6169deaeca9d3110a",
+  "complete": false,
+  "artifacts": [
+    {
+      "kind": "blocks",
+      "name": "wan-blocks-from-0-18030543720.zip",
+      "sha256": "2df8359791f6da496d7f935fca6a8690bdb3102ae269a90a1bb3a84bbf8aa2b8",
+      "start": 0,
+      "end": 4
+    },
+    {
+      "kind": "blocks",
+      "name": "wan-blocks-from-10-18027419595.zip",
+      "sha256": "d34efce4b02dd216c5908154f19c6c68ac121146f4416ca70fa1f5e97d0d7a00",
+      "start": 10,
+      "end": 14
+    },
+    {
+      "kind": "blocks",
+      "name": "wan-blocks-from-15-18028696551.zip",
+      "sha256": "d7df35a10f6e93d25cc37084138b7857f31b690b0424c3fa2759aa06798c733a",
+      "start": 15,
+      "end": 19
+    },
+    {
+      "kind": "blocks",
+      "name": "wan-blocks-from-20-18029750525.zip",
+      "sha256": "73b9706bb37aa96edab2865d5d1e12389b1fd24ff8e1d75a76ca2802e4b8fdb5",
+      "start": 20,
+      "end": 24
+    },
+    {
+      "kind": "blocks",
+      "name": "wan-blocks-from-25-18030670953.zip",
+      "sha256": "773f887711a308da2e76c9c3495dd4fb3f1f5712ae4ac05ccd74097f57f251da",
+      "start": 25,
+      "end": 29
+    },
+    {
+      "kind": "t5",
+      "name": "wan-t5-layer00-and-reference-checkpoint-18027862610.zip",
+      "sha256": "1c4d05135c1ee0ed7572d5f2daad47c77278463cafb54e72240bee0f00208a4d",
+      "start": 0,
+      "end": 0
+    },
+    {
+      "kind": "t5",
+      "name": "wan-t5-layers01-04-and-reference-checkpoint-18029951301.zip",
+      "sha256": "b7ff6ee7d5aa4f373d76580e8da08d55eb92626e590ddc32b70b4e38cb779009",
+      "start": 1,
+      "end": 4
+    },
+    {
+      "kind": "support",
+      "name": "wan-support-runtime-18031416263.zip",
+      "sha256": "4dcd63d0f79fb90c200090aead12e16ac2424f6aa6d5075bb3361fe0acff634b"
+    }
+  ]
+}
