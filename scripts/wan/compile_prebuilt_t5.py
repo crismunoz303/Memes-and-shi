@@ -27,9 +27,10 @@ def blob_fp16(mc, offset):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("src",type=Path);p.add_argument("out",type=Path)
+    p.add_argument("--part",choices=("layers","final"),required=True)
     a=p.parse_args()
     a.out.mkdir(parents=True,exist_ok=True)
-    for layer in (21,22,23):
+    for layer in ((21,22,23) if a.part=="layers" else ()):
         name=f"T5Layer{layer:02d}"
         meta=json.loads((a.src/f"{name}.prebuild.json").read_text())
         assert meta["compiled"] is False and meta["conversion"]["compiled"] is False
@@ -63,6 +64,7 @@ def main():
         print(name,"compiled with all upstream int8, compiled-scale and vector checks",flush=True)
     for n in ("MobileDiffuser-LICENSE","FastWan-Apache-2.0.txt","FastWan-model-card.md"):
         shutil.copyfile(a.src/n,a.out/n)
+    if a.part=="layers": return
     name="T5Final"
     report=json.loads((a.src/f"{name}.build.json").read_text())
     assert report["prompt_count"]==34 and report["max_relative_error"]<=1e-4 and report["weight_bytes"]==8192
