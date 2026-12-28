@@ -1,0 +1,42 @@
+name: FastWan conversion probe
+on:
+  push:
+    branches: [native-dual-model]
+    paths: ['.github/workflows/wan-conversion-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Fetch pinned converter
+        run: |
+          git clone https://github.com/TWWinde/MobileDiffuser.git upstream
+          git -C upstream checkout a3b157ce8bab26a6690a9ad6169deaeca9d3110a
+          uname -m
+          test "$(uname -m)" = arm64
+          sysctl hw.memsize
+          df -h .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install conversion dependencies
+        run: python -m pip install numpy torch diffusers transformers safetensors coremltools requests sentencepiece protobuf
+      - name: Convert real guarded transformer block
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          python "$S/convert_wan22_split.py" index
+          python "$S/convert_wan22_split.py" smallfiles
+          mkdir -p coreml_wan22_5b_480x832_81f
+          python "$S/wan22_phase1b.py" convert --block 0 --guards 1 --out "$PWD/coreml_wan22_5b_480x832_81f"
+          test -d coreml_wan22_5b_480x832_81f/Block00.mlmodelc
+          du -sh coreml_wan22_5b_480x832_81f/Block00.mlmodelc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wan-real-block00
+          path: upstream/coreml_wan22_5b_480x832_81f/Block00.mlmodelc
+          if-no-files-found: error
