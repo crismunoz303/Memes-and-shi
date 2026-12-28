@@ -73,6 +73,34 @@ public final class QwenReferenceAnalyzer {
         return ids
     }
 
+    /// Diagnostic text-only control on exactly the same stateful weights.
+    /// This is not a fallback for a failed vision request.
+    public func answerText(_ question: String, maxTokens: Int = 24) async throws -> String {
+        guard !question.isEmpty, maxTokens > 0 else { throw QwenAnalysisError.invalidPrompt }
+        generator.resetPersistedState()
+        defer { generator.resetPersistedState() }
+        let encode: (String) -> [Int32] = { self.tokenizer.encode(text: $0).map { Int32($0) } }
+        var ids: [Int32] = [151644]
+        ids += encode("user")
+        ids += encode("\n")
+        ids += encode(question)
+        ids.append(151645)
+        ids += encode("\n")
+        ids.append(151644)
+        ids += encode("assistant")
+        ids += encode("\n")
+        let remaining = 2048 - ids.count - 1
+        guard remaining > 0 else { throw QwenAnalysisError.invalidPrompt }
+        var eos: Set<Int32> = [151643, 151644, 151645]
+        if let value = tokenizer.eosTokenId { eos.insert(Int32(value)) }
+        let tokens = try await generator.generate(inputIds: ids,
+            maxNewTokens: min(maxTokens, remaining), eosTokenIds: eos)
+        let result = tokenizer.decode(tokens: tokens.prefix(while: { !eos.contains($0) }).map(Int.init))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.isEmpty else { throw QwenAnalysisError.emptyOutput }
+        return result
+    }
+
     /// No caching across images; keep inference serial. Caller handles cancellation
     /// before and after a model call; upstream generation has no guaranteed hard stop.
     public func analyze(_ image: CGImage, question: String, maxTokens: Int = 120) async throws -> String {

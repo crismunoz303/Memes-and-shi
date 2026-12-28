@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          swift run --package-path native -c release QwenVisionProbe model-assets/qwen model-assets/tokenizer | tee qwen-vision-output.txt
+          swift run --package-path native -c release QwenVisionProbe model-assets/qwen model-assets/tokenizer 2>&1 | tee qwen-vision-output.txt
           grep -F 'PASS: actual Qwen3-VL distinguished two independent synthetic images.' qwen-vision-output.txt
       - uses: actions/upload-artifact@v4
         if: always()

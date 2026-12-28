@@ -1,0 +1,102 @@
+name: FastWan guarded transformer conversion
+on:
+  push:
+    branches: [native-dual-model]
+    paths:
+      - '.github/workflows/wan-model-blocks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    # Standard Apple Silicon public-repository runner; do not select paid larger runners.
+    runs-on: macos-15
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        start: [0, 5, 10, 15, 20, 25]
+    env:
+      WAN_REV: 3e187042a324f6f5fb68fd22110a78725253de8f
+      START: ${{ matrix.start }}
+    steps:
+      - name: Fetch pinned upstream converter
+        run: |
+          set -euxo pipefail
+          git clone https://github.com/TWWinde/MobileDiffuser.git upstream
+          git -C upstream checkout a3b157ce8bab26a6690a9ad6169deaeca9d3110a
+          test "$(uname -m)" = arm64
+          sysctl hw.memsize
+          df -h .
+          # The pinned upstream uses resolve/main. Freeze the model weight revision too.
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path("upstream/tools/ane_probe/scripts/wan22_http.py")
+          text = p.read_text()
+          original = "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/main/"
+          assert text.count(original) == 1
+          p.write_text(text.replace(original, f'FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/{os.environ["WAN_REV"]}/'))
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the successful conversion toolchain
+        run: |
+          set -euxo pipefail
+          python -m pip install 'torch==2.7.0' 'coremltools==9.0' 'numpy==1.26.4' 'diffusers==0.36.0' 'transformers==4.57.6' 'huggingface-hub>=0.34,<1.0' safetensors requests sentencepiece protobuf
+          python -m pip check
+          python -c 'import torch; assert torch.__version__.split("+")[0]=="2.7.0" and callable(torch.jit.trace)'
+          python -m pip freeze > installed-versions.txt
+      - name: Convert the five real guarded blocks
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          OUT="$PWD/coreml_wan22_5b_480x832_81f"
+          python "$S/convert_wan22_split.py" index
+          mkdir -p "$OUT"
+          for block in $(seq "$START" "$(( START + 4 ))"); do
+            python "$S/wan22_phase1b.py" convert --block "$block" --guards 1 --out "$OUT"
+            name=$(printf 'Block%02d' "$block")
+            test -d "$OUT/$name.mlmodelc"
+            test -s "$OUT/$name.convert.json"
+          done
+          # Preserve exact per-model evidence and checksums, not just a folder name.
+          python - <<'PY'
+          import json, os, hashlib
+          from pathlib import Path
+          start = int(os.environ["START"])
+          root=Path("coreml_wan22_5b_480x832_81f")
+          records=[]
+          for i in range(start,start+5):
+              name=f"Block{i:02d}"
+              facts=json.loads((root/f"{name}.convert.json").read_text())
+              assert facts["block"]==i and facts["guards"] is True
+              assert facts["fetch_bytes"]==327313408, facts
+              files=[]
+              for p in sorted((root/f"{name}.mlmodelc").rglob("*")):
+                  if not p.is_file(): continue
+                  with p.open("rb") as f: sha=hashlib.file_digest(f,"sha256").hexdigest()
+                  files.append(dict(path=str(p.relative_to(root)),size=p.stat().st_size,sha256=sha))
+              assert len(files)>1 and sum(f["size"] for f in files)>100_000_000
+              records.append(dict(block=i,conversion=facts,files=files))
+          (root/"conversion-manifest.json").write_text(json.dumps({"source_revision":os.environ["WAN_REV"],"converter_revision":"a3b157ce8bab26a6690a9ad6169deaeca9d3110a","blocks":records},indent=2))
+          PY
+          cp LICENSE "$OUT/MobileDiffuser-LICENSE"
+          cp ml-stable-diffusion/LICENSE.md "$OUT/Apple-stable-diffusion-LICENSE"
+          # Actual source licenses are included with this development artifact.
+          curl -fsSL "https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/raw/$WAN_REV/README.md" -o "$OUT/FastWan-model-card.md"
+          curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o "$OUT/FastWan-Apache-2.0.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wan-blocks-from-${{ matrix.start }}
+          path: |
+            upstream/coreml_wan22_5b_480x832_81f/
+            installed-versions.txt
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
