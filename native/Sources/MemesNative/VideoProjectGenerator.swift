@@ -41,11 +41,16 @@ public enum VideoProjectGenerator {
             return try await render(reference: reference, plans: prior.plans, wanModels: wanModels, outputDirectory: outputDirectory, progress: progress)
         }
         progress(.analyzing)
+        try QwenAssetVerifier.verify(modelDirectory: qwenModel, tokenizerDirectory: qwenTokenizer)
         // This scope ends before initializing the video generator. Qwen and
         // Wan model objects must not be kept resident simultaneously.
         let plans: [SegmentVisualPlan]
         do {
             let analyzer = try await QwenReferenceAnalyzer.load(modelDirectory: qwenModel, tokenizerDirectory: qwenTokenizer)
+            let diagnostic = try await QwenHealthCheck.run(analyzer: analyzer)
+            guard diagnostic.passed else {
+                throw QwenAnalysisError.unavailable("Local model failed its text and image quality checks. No videos generated. Text: \(diagnostic.textResponse); red: \(diagnostic.redResponse); blue: \(diagnostic.blueResponse).")
+            }
             plans = try await ReferenceStoryboard.create(reference: reference, analyzer: analyzer,
                                                          transcriptBySegment: transcriptBySegment)
         }
