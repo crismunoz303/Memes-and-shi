@@ -1,5 +1,8 @@
 name: Package complete verified FastWan runtime (draft only)
 on:
+  push:
+    branches: [native-dual-model]
+    paths: ['.github/workflows/wan-package-runtime.yml']
   workflow_dispatch:
 permissions:
   contents: read
