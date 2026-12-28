@@ -7,8 +7,8 @@ import ZIPFoundation
 public enum WanRuntimeInstaller {
     // Set from the completed, authenticated packaging run, not from a folder
     // the user selects. nil intentionally disables installation/generation.
-    public static let pinnedDistributionSHA256: String? = nil
-    public static let pinnedResourceManifestSHA256: String? = nil
+    public static let pinnedDistributionSHA256: String? = "c4a9681f76db94600568c8e5d20b3ed46479a866ca8ce5052378b2af623bef1f"
+    public static let pinnedResourceManifestSHA256: String? = "d7c4f4bec7dade10c0f9c2b03ce3d330324ef82842e720483b91368c2fcf9b76"
     public static var available: Bool { pinnedDistributionSHA256 != nil && pinnedResourceManifestSHA256 != nil }
     // Set only after the user authorizes a release containing verified public model assets.
     public static let pinnedReleaseTag: String? = nil

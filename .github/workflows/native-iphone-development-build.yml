@@ -1,4 +1,4 @@
-name: Native iPhone development build (not a release)
+name: Native iPhone verified-manifest development build (not a release)
 on:
   push:
     branches: [native-dual-model]
