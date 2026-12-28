@@ -1,0 +1,79 @@
+name: Prepare final FastWan iOS18 ML packages on Linux (not compiled)
+on:
+  push:
+    branches: [native-dual-model]
+    paths: ['.github/workflows/wan-t5-linux-prebuild-packages.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  calibrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WAN_REV: 3e187042a324f6f5fb68fd22110a78725253de8f
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore pinned upstream source
+        run: |
+          set -euo pipefail
+          git clone https://github.com/TWWinde/MobileDiffuser.git upstream
+          git -C upstream checkout a3b157ce8bab26a6690a9ad6169deaeca9d3110a
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p=Path('upstream/tools/ane_probe/scripts/wan22_http.py')
+          s=p.read_text(); old='FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/main/'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,f'FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/{os.environ["WAN_REV"]}/'))
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install exact CPU conversion dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.7.0'
+          python -m pip install 'coremltools==9.0' 'numpy==1.26.4' 'diffusers==0.36.0' 'transformers==4.57.6' 'huggingface-hub>=0.34,<1.0' safetensors requests sentencepiece protobuf
+          python -m pip check
+          python -m pip freeze > installed-versions.txt
+      - name: Restore exact verified calibration archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18043792670/zip" > calibration.zip
+          test "$(stat -c %s calibration.zip)" = 532937314
+          printf '%s  calibration.zip\n' '38b5dbddcef4dce49a074b0907116e94346a1d351a658df2c279e5609a1a90f1' | sha256sum -c -
+          unzip -tq calibration.zip
+          unzip -q calibration.zip -d prior
+          rm calibration.zip
+      - name: Build authentic final ML packages without Apple compilation
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          (cd ../prior/upstream && sha256sum -c calibrated-SHA256SUMS.txt)
+          python "$S/convert_wan22_split.py" index
+          python "$S/convert_wan22_split.py" smallfiles
+          python ../scripts/wan/prebuild_t5_packages.py "$S" ../prior/upstream/calibrated-inputs ../prior/upstream/calibration-checkpoint prebuilt ../scripts/wan/convert_t5_final.py
+          cp -R ../prior/upstream/calibration-checkpoint verified-checkpoint
+          cp LICENSE prebuilt/MobileDiffuser-LICENSE
+          curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o prebuilt/FastWan-Apache-2.0.txt
+          curl -fsSL "https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/raw/$WAN_REV/README.md" -o prebuilt/FastWan-model-card.md
+          (find prebuilt verified-checkpoint -type f -print0 | sort -z | xargs -0 sha256sum) > prebuilt-SHA256SUMS.txt
+          sha256sum -c prebuilt-SHA256SUMS.txt
+          test "$(find prebuilt -type d -name '*.mlpackage' | wc -l)" -eq 4
+          test "$(find prebuilt -type d -name '*.mlmodelc' | wc -l)" -eq 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wan-final-t5-mlpackages-NOT-COMPILED
+          path: |
+            upstream/prebuilt/
+            upstream/verified-checkpoint/
+            upstream/prebuilt-SHA256SUMS.txt
+            installed-versions.txt
+          compression-level: 1
+          retention-days: 7
+          if-no-files-found: error
