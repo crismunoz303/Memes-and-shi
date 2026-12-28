@@ -1,10 +1,5 @@
 name: FastWan T5 calibrated first layer
 on:
-  push:
-    branches: [native-dual-model]
-    paths:
-      - '.github/workflows/wan-t5-layer-probe.yml'
-      - 'scripts/wan/calibrate_t5_layer.py'
   workflow_dispatch:
 permissions:
   contents: read
