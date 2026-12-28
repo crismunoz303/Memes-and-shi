@@ -1,0 +1,67 @@
+name: Qwen native visual inference probe
+on:
+  push:
+    branches: [native-dual-model]
+    paths:
+      - 'native/**'
+      - '.github/workflows/qwen-vision-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  visual-inference:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test native adapter
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift test --package-path native
+          swift build --package-path native -c release --product QwenVisionProbe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Acquire pinned public model and tokenizer
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python -m pip install 'huggingface_hub==0.36.0'
+          python - <<'PY'
+          from huggingface_hub import snapshot_download
+          from pathlib import Path
+          root = Path("model-assets")
+          snapshot_download(repo_id="mlboydaisuke/qwen3-vl-2b-stateful-coreml",
+                            revision="d6b9724596491d268b1688ef606263be2471563f",
+                            local_dir=root/"qwen", token=False,
+                            allow_patterns=["qwen3_vl_2b_stateful_chunks/**", "qwen3_vl_2b_vision/**"])
+          snapshot_download(repo_id="Qwen/Qwen3-VL-2B-Instruct",
+                            revision="89644892e4d85e24eaac8bacfd4f463576704203",
+                            local_dir=root/"tokenizer", token=False,
+                            allow_patterns=["tokenizer.json","tokenizer_config.json","vocab.json","merges.txt","config.json","chat_template.json"])
+          chunks=root/"qwen"/"qwen3_vl_2b_stateful_chunks"
+          checks={f"chunk_{i}.mlpackage/Data/com.apple.CoreML/weights/weight.bin":352411200 for i in [0,1,2,3]}
+          checks["chunk_0_vision.mlpackage/Data/com.apple.CoreML/weights/weight.bin"]=352411200
+          checks["chunk_head.mlpackage/Data/com.apple.CoreML/weights/weight.bin"]=311169792
+          checks["embed_weight.bin"]=622329856
+          for name,n in checks.items():
+              assert (chunks/name).stat().st_size==n, name
+          assert (root/"qwen/qwen3_vl_2b_vision/vision.mlpackage/Data/com.apple.CoreML/weights/weight.bin").stat().st_size==405955200
+          assert (root/"tokenizer/tokenizer.json").stat().st_size==7032403
+          print("Verified pinned model weight sizes and tokenizer size")
+          PY
+      - name: Run actual Qwen vision inference (two different images)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          swift run --package-path native -c release QwenVisionProbe model-assets/qwen model-assets/tokenizer | tee qwen-vision-output.txt
+          grep -F 'PASS: actual Qwen3-VL distinguished two independent synthetic images.' qwen-vision-output.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen-visual-inference-report
+          path: qwen-vision-output.txt
+          if-no-files-found: warn
