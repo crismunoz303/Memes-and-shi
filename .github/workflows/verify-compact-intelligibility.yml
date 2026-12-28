@@ -21,7 +21,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download 52211078971 --name voice-quality-comparison --dir samples
       - name: Install local speech recognizer
-        run: pip install faster-whisper==1.1.1
+        run: pip install faster-whisper==1.1.1 requests 'huggingface-hub==0.30.2' 'tokenizers==0.21.1' 'numpy<2'
       - name: Compare automatically recognized words
         run: |
           python - <<'PY'
