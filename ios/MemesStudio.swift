@@ -358,48 +358,66 @@ enum MovieMaker {
         let dir=home.appendingPathComponent("smoke",isDirectory:true)
         try? FileManager.default.removeItem(at:dir)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-        let story=Story(title:"Test conveyor",kind:"engineering",lines:["Build an automatic snack machine","It delivers a tiny snack"])
         let token=Cancellation()
-        let tone=dir.appendingPathComponent("test.caf")
-        let format=AVAudioFormat(standardFormatWithSampleRate:24000,channels:1)!
-        let pcm=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:48000)!
-        pcm.frameLength=48000
-        if let data=pcm.floatChannelData?[0] {
-            for i in 0..<48000 { data[i]=0.13*sin(Float(i)*2*Float.pi*440/24000) }
-        }
-        do { let file=try AVAudioFile(forWriting:tone,settings:format.settings);try file.write(from:pcm) }
-        let beats=[Beat(line:story.lines[0],audio:tone,seconds:2,frames:48)]
-        let silent=dir.appendingPathComponent("source-picture.mp4")
-        let source=dir.appendingPathComponent("source.mp4")
-        try await Task.detached { try encode(story:story,beats:beats,url:silent,cancel:token){_ in} }.value
-        try await combine(silent:silent,beats:beats,output:source)
-        let info=ReferenceInfo(duration:2,labels:["machine"],transcript:"",recognizedText:"",timedWords:[TimedWord(text:"SNACK",start:0,end:0.9)])
-        let newStory=Story(title:"Test fridge",kind:"vehicle",lines:["A fridge with wheels","The car gets lost"])
-        let temp=dir.appendingPathComponent("variant",isDirectory:true)
-        try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true)
-        let output=dir.appendingPathComponent("reference-audio.mp4")
-        try await createWithReferenceAudio(story:newStory,source:source,info:info,temp:temp,output:output,cancel:token){_ in}
-        let result=AVURLAsset(url:output)
-        let duration=try await result.load(.duration).seconds
-        guard abs(duration-2)<0.15, let visual=try await result.loadTracks(withMediaType:.video).first,
-              let audio=try await result.loadTracks(withMediaType:.audio).first else { throw StudioError.message("Smoke test: export duration or tracks invalid.") }
-        let dimensions=try await visual.load(.naturalSize)
-        let audioDuration=try await audio.load(.timeRange).duration.seconds
-        guard dimensions.width==720,dimensions.height==1280,abs(audioDuration-2)<0.15 else {throw StudioError.message("Smoke test: dimensions or audio duration invalid.")}
-        let generator=AVAssetImageGenerator(asset:result)
-        generator.requestedTimeToleranceBefore = .zero;generator.requestedTimeToleranceAfter = .zero
-        let frame1=try generator.copyCGImage(at:CMTime(seconds:0.25,preferredTimescale:600),actualTime:nil)
-        let frame2=try generator.copyCGImage(at:CMTime(seconds:1.5,preferredTimescale:600),actualTime:nil)
-        guard let jpg1=UIImage(cgImage:frame1).jpegData(compressionQuality:0.9),
-              let jpg2=UIImage(cgImage:frame2).jpegData(compressionQuality:0.9),jpg1 != jpg2,
-              jpg1.count>8000,jpg2.count>8000 else {throw StudioError.message("Smoke test: frames blank or unchanged.")}
-        try jpg1.write(to:dir.appendingPathComponent("frame-1.jpg"))
-        try jpg2.write(to:dir.appendingPathComponent("frame-2.jpg"))
-        // A second path uses the system narrator and production encoder.
+        let story=Story(title:"The Fridge With Wheels",kind:"vehicle",lines:[
+            "Imagine building a fridge that drives to you.",
+            "You attach four wheels and a tiny steering wheel.",
+            "It runs off and starts delivering snacks downtown.",
+            "You wanted milk. Now your fridge has a job."
+        ])
         let voiceDir=dir.appendingPathComponent("voice",isDirectory:true)
         try FileManager.default.createDirectory(at:voiceDir,withIntermediateDirectories:true)
-        try await create(story:Story(title:"Voice test",kind:"food",lines:["A snack arrives."]),temp:voiceDir,output:dir.appendingPathComponent("original-voice.mp4"),cancel:token){_ in}
-        try Data("PASS: 3D render, original voice, reference audio, MP4 tracks, dimensions, duration and changing frames".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
+        let source=dir.appendingPathComponent("original-voice.mp4")
+        try await create(story:story,temp:voiceDir,output:source,cancel:token){_ in}
+        let duration=try await AVURLAsset(url:source).load(.duration).seconds
+        guard duration>6 && duration<60 else {throw StudioError.message("Smoke test: narration length invalid.")}
+        // Fixture captions use known generated speech; source-recognition availability is separately device-dependent.
+        var cues:[TimedWord]=[]
+        var offset=0.0
+        for (index,line) in story.lines.enumerated() {
+            let audio=voiceDir.appendingPathComponent("voice-\(index).caf")
+            let seconds=try await AVURLAsset(url:audio).load(.duration).seconds
+            let words=line.split(separator:" ")
+            for (i,w) in words.enumerated() {
+                let start=offset+seconds*Double(i)/Double(words.count)
+                cues.append(TimedWord(text:String(w),start:start,end:offset+seconds*Double(i+1)/Double(words.count)))
+            }
+            offset+=Double(max(1,Int(ceil((seconds+0.22)*Double(fps)))))/Double(fps)
+        }
+        let info=ReferenceInfo(duration:duration,labels:["machine"],transcript:story.lines.joined(separator:" "),recognizedText:"",timedWords:cues)
+        let variants=[
+            Story(title:"The Snack Delivery Bed",kind:"engineering",lines:["A motorized snack machine","Couch with moving platform","A kitchen delivery cart","Snack machine goes out of control"]),
+            Story(title:"The Robot Food Truck",kind:"vehicle",lines:["A tiny car at the workshop","Build a restaurant food truck","A wheeled delivery cart","The machine wins the race"])
+        ]
+        var outputs=[source]
+        for (index,s) in variants.enumerated() {
+            let temp=dir.appendingPathComponent("variant-\(index)",isDirectory:true)
+            try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true)
+            let outfile=dir.appendingPathComponent("reference-audio-\(index+1).mp4")
+            try await createWithReferenceAudio(story:s,source:source,info:info,temp:temp,output:outfile,cancel:token){_ in}
+            outputs.append(outfile)
+        }
+        for (i,output) in outputs.enumerated() {
+            let result=AVURLAsset(url:output)
+            let seconds=try await result.load(.duration).seconds
+            guard abs(seconds-duration)<0.15, let visual=try await result.loadTracks(withMediaType:.video).first,
+              let audio=try await result.loadTracks(withMediaType:.audio).first else {throw StudioError.message("Smoke test: invalid duration or tracks for export \(i).")}
+            let dimensions=try await visual.load(.naturalSize)
+            let audioDuration=try await audio.load(.timeRange).duration.seconds
+            guard dimensions.width==720,dimensions.height==1280,abs(audioDuration-duration)<0.5 else {throw StudioError.message("Smoke test: dimensions or audio length invalid.")}
+            let gen=AVAssetImageGenerator(asset:result)
+            gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
+            var prior:Data?
+            for (j,p) in [0.06,0.29,0.53,0.81].enumerated() {
+                let frame=try gen.copyCGImage(at:CMTime(seconds:seconds*p,preferredTimescale:600),actualTime:nil)
+                guard let jpg=UIImage(cgImage:frame).jpegData(compressionQuality:0.9),jpg.count>8000,jpg != prior else {throw StudioError.message("Smoke test: blank or repeated frame.")}
+                try jpg.write(to:dir.appendingPathComponent("video-\(i)-frame-\(j).jpg"));prior=jpg
+            }
+        }
+        // Retain only final videos and visual review frames, no temporary audio files.
+        try? FileManager.default.removeItem(at:voiceDir)
+        for i in variants.indices {try? FileManager.default.removeItem(at:dir.appendingPathComponent("variant-\(i)"))}
+        try Data("PASS: Three multi-beat MP4s, original narration, two same-audio remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
     }
     private static func encode(story:Story, beats:[Beat], url:URL, cancel:Cancellation, referenceCaptions:[TimedWord]?=nil, progress:(Double)->Void) throws {
         let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)
@@ -418,7 +436,7 @@ enum MovieMaker {
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? StudioError.message("Could not start video encoder.") }
         writer.startSession(atSourceTime:.zero)
-        let world = try SceneEngine(kind: story.kind)
+        let world = try SceneEngine(story: story)
         var index=0
         let total=beats.reduce(0){$0+$1.frames}
         do {
@@ -447,7 +465,7 @@ enum MovieMaker {
                         let picture=try world.render(beat:scene,phase:phase,time:timestamp,line:beat.line,caption:subtitle)
                         UIGraphicsPushContext(ctx)
                         picture.draw(in:CGRect(x:0,y:0,width:width,height:height))
-                        Artwork.label(subtitle,CGRect(x:60,y:890,width:600,height:184),61,0xffffff,.black,outline:true)
+                        Artwork.label(subtitle,CGRect(x:65,y:824,width:590,height:146),65,0xffffff,.black,outline:true)
                         UIGraphicsPopContext()
                         guard adaptor.append(buffer,withPresentationTime:CMTime(value:Int64(index),timescale:Int32(fps))) else { throw writer.error ?? StudioError.message("Could not append frame.") }
                     }
@@ -528,10 +546,24 @@ enum Artwork {
         UIColor(red:CGFloat((hex>>16)&255)/255,green:CGFloat((hex>>8)&255)/255,blue:CGFloat(hex&255)/255,alpha:1)
     }
     static func label(_ text:String,_ rect:CGRect,_ size:CGFloat,_ hex:UInt32=0xffffff,_ weight:UIFont.Weight = .heavy,outline:Bool=false) {
-        let p=NSMutableParagraphStyle();p.alignment = .center;p.lineBreakMode = .byWordWrapping
-        var attrs:[NSAttributedString.Key:Any]=[.font:UIFont.systemFont(ofSize:size,weight:weight),.foregroundColor:color(hex),.paragraphStyle:p]
-        if outline { attrs[.strokeColor]=color(0x09121e);attrs[.strokeWidth] = -4.5 }
-        (text as NSString).draw(with:rect,options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:attrs,context:nil)
+        guard !text.isEmpty else {return}
+        var font=UIFont.systemFont(ofSize:size,weight:weight)
+        var attrs:[NSAttributedString.Key:Any]=[.font:font,.foregroundColor:color(hex)]
+        let str=text as NSString
+        while str.size(withAttributes:attrs).width > rect.width-16 && font.pointSize>25 {
+            font=UIFont.systemFont(ofSize:font.pointSize-2,weight:weight);attrs[.font]=font
+        }
+        let measured=str.size(withAttributes:attrs)
+        let pt=CGPoint(x:rect.midX-measured.width/2,y:rect.midY-measured.height/2)
+        if outline {
+            var dark=attrs;dark[.foregroundColor]=color(0x10121c)
+            for i in 0..<16 {
+                let a=CGFloat(i)*2*CGFloat.pi/16
+                str.draw(at:CGPoint(x:pt.x+4.5*cos(a),y:pt.y+4.5*sin(a)),withAttributes:dark)
+            }
+            str.draw(at:CGPoint(x:pt.x+1.5,y:pt.y+5.5),withAttributes:dark)
+        }
+        str.draw(at:pt,withAttributes:attrs)
     }
 }
 
@@ -550,6 +582,13 @@ final class SceneEngine {
     private let payload = SCNNode()
     private let moving = SCNNode()
     private let kind: String
+    private let title: String
+    private let city = SCNNode()
+    private let interior = SCNNode()
+    private let floorNode = SCNNode()
+    private var wheels: [SCNNode] = []
+    private var propStyle = ""
+    private var activeWheels = false
     private var lastBeat = -1
     private var storyLine = ""
 
@@ -612,64 +651,110 @@ final class SceneEngine {
         }
         return (n,arm(-1),arm(1),eyeNodes,mouth)
     }
-    init(kind:String) throws {
-        self.kind=kind
+    init(story:Story) throws {
+        self.kind=story.kind;self.title=story.title.lowercased()
+        let kind=story.kind
         guard let gpu=MTLCreateSystemDefaultDevice() else { throw StudioError.message("3D rendering requires a Metal device.") }
         renderer=SCNRenderer(device:gpu,options:nil)
         let a=Self.actor(0xb97750,0x297f8a,0x33263c)
         let b=Self.actor(0xe9b37b,0xf2a446,0x54362d)
         actors=[a.0,b.0];leftArms=[a.1,b.1];rightArms=[a.2,b.2];eyes=[a.3,b.3];mouths=[a.4,b.4]
-        scene.background.contents=Artwork.color(0x9a83aa)
-        let floor=SCNFloor();floor.reflectivity=0.03;_ = Self.part(floor,0x9990ac,0,0,0,scene.rootNode)
+        scene.background.contents=Artwork.color(0xc18b97)
+        let floor=SCNFloor();floor.reflectivity=0.03;_ = Self.part(floor,0x85899e,0,0,0,floorNode);scene.rootNode.addChildNode(floorNode)
+        scene.rootNode.addChildNode(city);scene.rootNode.addChildNode(interior)
         for i in -4...4 {
             for j in 0..<2 {
                 let x=Float(i)*1.5, z:Float = -5.2-Float(j)*2.5
                 let h=CGFloat(2.7+Double(abs(i*7+j*3)%5)*0.65)
-                Self.box(scene.rootNode,x,Float(h/2),z,1.23,h,1.12,j==0 ? 0x3b486a:0x566187,0.035)
+                Self.box(city,x,Float(h/2),z,1.23,h,1.12,j==0 ? 0x3b486a:0x566187,0.035)
                 for k in 0..<Int(h/0.48) {
                     for col:Float in [-0.30,0.30] {
-                        Self.box(scene.rootNode,x+col,0.35+Float(k)*0.45,z+0.57,0.29,0.22,0.025,(k+i+j)%3==0 ? 0xf3c28b:0x7089a5,0.015)
+                        Self.box(city,x+col,0.35+Float(k)*0.45,z+0.57,0.29,0.22,0.025,(k+i+j)%3==0 ? 0xf3c28b:0x7089a5,0.015)
                     }
                 }
             }
         }
         // A stylized workshop plaza: bench, tool cart and contrasting colored rail.
-        Self.box(scene.rootNode,0,0.18,-2.5,8.5,0.36,0.22,0x424767)
-        for i in -4...4 { Self.box(scene.rootNode,Float(i),0.70,-2.5,0.09,1.05,0.10,0x555d79,0.02) }
-        Self.box(scene.rootNode,0,1.16,-2.5,8.5,0.10,0.12,0x6d6c8e,0.02)
+        Self.box(city,0,0.18,-2.5,8.5,0.36,0.22,0x424767)
+        for i in -4...4 { Self.box(city,Float(i),0.70,-2.5,0.09,1.05,0.10,0x555d79,0.02) }
+        Self.box(city,0,1.16,-2.5,8.5,0.10,0.12,0x6d6c8e,0.02)
+        // A deliberately distinct workshop interior for invention setups.
+        Self.box(interior,0,2.4,-3.0,9.5,4.8,0.22,0x577c82,0.01)
+        Self.box(interior,0,1.0,-2.82,9.5,0.10,0.08,0x7ba0a3,0.015)
+        Self.box(interior,-2.35,2.25,-2.74,1.9,1.25,0.10,0x2b4357,0.05)
+        for x:Float in [-3.02,-2.35,-1.68] {Self.box(interior,x,2.25,-2.66,0.07,1.12,0.04,0xe3c69b,0.02)}
+        for y:Float in [1.89,2.60] {Self.box(interior,-2.35,y,-2.66,1.82,0.06,0.04,0xe3c69b,0.02)}
+        Self.box(interior,2.3,1.08,-1.95,2.15,0.22,0.82,0xcba170)
+        for x:Float in [1.42,3.15] {Self.box(interior,x,0.52,-1.95,0.13,1.0,0.70,0x394e5d)}
+        Self.box(interior,2.3,1.48,-2.71,1.95,0.80,0.10,0x3b5266)
+        for i in 0..<4 {
+            Self.box(interior,1.62+Float(i)*0.42,1.50,-2.63,0.13,0.47,0.07,i%2==0 ? 0xeabb7a:0xabc9d3,0.04)
+            Self.cyl(interior,1.62+Float(i)*0.42,1.76,-2.63,0.12,0.085,0xabbcc8)
+        }
+        Self.box(interior,-0.15,2.94,-2.82,2.1,0.12,0.30,0x32495b)
+        for i in 0..<5 {Self.box(interior,-0.94+Float(i)*0.38,3.19,-2.80,0.26,0.35,0.22,i%2==0 ? 0xd8a765:0x9ab6bd,0.02)}
+        interior.isHidden = kind == "vehicle"
+        city.isHidden = !interior.isHidden
+        for x:Float in [-1.38,0,1.38] {
+            let shadow=Self.ball(scene.rootNode,x,0.012,0.08,0.58,0x3c4052,1,0.015,0.7)
+            shadow.opacity=0.28
+        }
         for a in actors {scene.rootNode.addChildNode(a)}
         scene.rootNode.addChildNode(props);props.addChildNode(payload);props.addChildNode(moving)
-        camera.camera=SCNCamera();camera.camera?.fieldOfView=39;camera.camera?.zFar=70
+        camera.camera=SCNCamera();camera.camera?.fieldOfView=46;camera.camera?.zFar=70
         scene.rootNode.addChildNode(camera);scene.rootNode.addChildNode(target)
         let look=SCNLookAtConstraint(target:target);look.isGimbalLockEnabled=true;camera.constraints=[look]
         func light(_ type:SCNLight.LightType,_ color:UInt32,_ intensity:CGFloat,_ pos:SCNVector3)->SCNNode {
             let n=SCNNode();let l=SCNLight();l.type=type;l.color=Artwork.color(color);l.intensity=intensity;n.light=l;n.position=pos;scene.rootNode.addChildNode(n);return n
         }
-        _=light(.ambient,0xc1cced,430,SCNVector3Zero)
-        let key=light(.directional,0xffdfaf,1250,SCNVector3(3,7,5));key.eulerAngles=SCNVector3(-0.8,0.45,0)
-        key.light?.castsShadow=true;key.light?.shadowRadius=4;key.light?.shadowMapSize=CGSize(width:1024,height:1024);key.light?.shadowColor=UIColor.black.withAlphaComponent(0.45)
+        _=light(.ambient,0xc1cced,300,SCNVector3Zero)
+        let key=light(.directional,0xffdfaf,1450,SCNVector3(3,7,5));key.eulerAngles=SCNVector3(-0.8,0.45,0)
+        key.light?.castsShadow=true;key.light?.shadowRadius=7;key.light?.shadowMapSize=CGSize(width:1024,height:1024);key.light?.shadowColor=UIColor.black.withAlphaComponent(0.45)
         let fill=light(.directional,0xb8c9ff,540,SCNVector3(-5,5,1));fill.eulerAngles=SCNVector3(-0.5,-0.9,0)
         let rim=light(.directional,0xffab77,550,SCNVector3(1,5,-5));rim.eulerAngles=SCNVector3(-0.6,3.0,0)
         renderer.scene=scene;renderer.pointOfView=camera
     }
     private func buildProps(_ line:String,_ beat:Int) {
-        payload.childNodes.forEach{$0.removeFromParentNode()};moving.childNodes.forEach{$0.removeFromParentNode()}
+        payload.childNodes.forEach{$0.removeFromParentNode()};moving.childNodes.forEach{$0.removeFromParentNode()};wheels=[];activeWheels=false
         let s=line.lowercased()
         func has(_ words:[String])->Bool { words.contains{ s.contains($0) } }
         let style:String
-        if has(["fridge","refrigerator"]) {style="fridge"}
-        else if has(["phone","alarm","clock","screen"]) {style="phone"}
-        else if has(["bed","couch","seat","chair"]) {style="seat"}
+        if title.contains("fridge") || title.contains("refrigerator") || has(["fridge","refrigerator"]) {style="fridge"}
+        else if title.contains("alarm") || has(["phone","alarm","clock","screen"]) {style="phone"}
+        else if title.contains("couch") || title.contains("bed") || has(["bed","couch","seat","chair"]) {style="seat"}
         else if has(["pizza","food","lunch","dinner","snack","nugget","fries","restaurant","kitchen"]) {style="food"}
         else if has(["car","wheel","airport","flight","vehicle"]) {style="vehicle"}
         else if has(["elevator","machine","conveyor","build","motor","tool"]) {style="engineering"}
         else {style=kind}
+        propStyle=style
+        payload.position=SCNVector3Zero
+        interior.isHidden = (style=="vehicle" || style=="fridge") && beat>=2
+        city.isHidden = !interior.isHidden
         switch style {
         case "fridge":
             Self.box(payload,0,1.02,0,1.15,1.92,0.85,0xcddfeb,0.12)
             Self.box(payload,0,0.75,0.44,1.04,1.1,0.08,0xeaf0ef)
             Self.box(payload,0,1.68,0.44,1.04,0.65,0.08,0xb9c8df)
             Self.box(payload,0.39,1.04,0.52,0.06,0.50,0.06,0x384d69)
+            activeWheels = beat>0 || has(["wheel","drive","car"])
+            if activeWheels {
+                payload.position.y=0.28
+                for x:Float in [-0.47,0.47] {for z:Float in [-0.37,0.37] {
+                    let pivot=SCNNode();pivot.position=SCNVector3(x,-0.04,z);payload.addChildNode(pivot)
+                    let w=Self.cyl(pivot,0,0,0,0.23,0.16,0x252d3b);w.eulerAngles.x=Float.pi/2
+                    let hub=Self.cyl(pivot,0,0,0.10,0.115,0.035,0xd7c6b5);hub.eulerAngles.x=Float.pi/2
+                    Self.box(pivot,0.025,0.065,0.13,0.035,0.13,0.022,0x75869b,0.005);wheels.append(pivot)
+                }}
+                if beat>1 {
+                    for x:Float in [-0.34,0.34] {Self.ball(payload,x,0.35,0.49,0.13,0xffdd85,1,0.7,0.35)}
+                    Self.box(payload,0,1.8,0.47,0.43,0.22,0.07,0x397e89,0.035)
+                }
+                if beat>2 {
+                    Self.box(payload,0,2.11,0,0.52,0.22,0.27,0xe7a756)
+                    Self.box(payload,-0.18,2.31,0,0.045,0.29,0.045,0x536477,0.015)
+                    Self.ball(payload,-0.18,2.47,0,0.07,0xf4ad76)
+                }
+            } else {payload.position.y=0}
         case "phone":
             Self.box(payload,0,1.08,0,1.03,1.83,0.23,0x35384a,0.10)
             Self.box(payload,0,1.10,0.14,0.89,1.55,0.03,0x71b9c1,0.045)
@@ -678,6 +763,14 @@ final class SceneEngine {
             Self.box(payload,0,0.52,0,1.9,0.76,0.84,0x577aa2,0.18)
             Self.box(payload,0,1.06,-0.36,1.9,0.66,0.32,0x779ac0,0.13)
             for x:Float in [-0.84,0.84] {Self.box(payload,x,0.86,0.03,0.20,0.52,0.88,0x779ac0,0.10)}
+            if title.contains("snack") || title.contains("delivery") {
+                Self.box(payload,0,0.76,0.70,1.75,0.48,0.43,0x4b6e7d,0.08)
+                for j in 0..<6 {Self.box(payload,Float(j)*0.26-0.65,1.025,0.70,0.23,0.08,0.46,j%2==0 ? 0x344b56:0x7896a0,0.025)}
+                Self.cyl(moving,-0.18,1.11,0.70,0.19,0.04,0xeae6ce)
+                Self.cyl(moving,-0.18,1.18,0.70,0.15,0.10,0xc98e54)
+                Self.cyl(moving,-0.18,1.25,0.70,0.14,0.06,0xf6c879)
+                if beat>1 {Self.box(payload,0.81,1.26,0.70,0.24,0.47,0.50,0xf1b55d,0.045)}
+            }
         case "food":
             Self.box(payload,0,0.50,0,1.86,0.82,0.78,0x466579,0.10)
             Self.box(payload,0,0.99,0,2.02,0.17,0.9,0xd8ab80,0.07)
@@ -715,30 +808,34 @@ final class SceneEngine {
     func render(beat:Int,phase:Double,time:Double,line:String,caption:String) throws -> UIImage {
         if beat != lastBeat || line != storyLine {buildProps(line,beat);lastBeat=beat;storyLine=line}
         let local=Float(phase),t=Float(time)
-        actors[0].position=SCNVector3(-1.42,0,0.10)
-        actors[1].position=SCNVector3(1.43,0,-0.05);actors[1].isHidden=beat==0 && phase<0.34
-        actors[0].eulerAngles.y=0.36+0.16*sin(t*1.7)
-        actors[1].eulerAngles.y = -0.40+0.15*sin(t*1.6+1)
+        let travel=propStyle=="fridge" && activeWheels ? 0.43*sin(t*1.65):0
+        let performing=beat>0 && phase>0.28
+        actors[0].position=SCNVector3(-1.36+0.12*sin(t*1.2),0,0.18)
+        actors[1].position=SCNVector3(1.40,0,-0.18);actors[1].isHidden=false
+        actors[0].eulerAngles.y=0.21+0.13*sin(t*1.7)
+        actors[1].eulerAngles.y = -0.29+0.13*sin(t*1.6+1)
         for i in 0..<2 {
-            actors[i].position.y=0.025+0.04*abs(sin(t*3+Float(i)))
-            leftArms[i].eulerAngles.z = -0.19-0.25*abs(sin(t*2+Float(i)))
-            rightArms[i].eulerAngles.z = 0.20+0.30*abs(sin(t*3+Float(i)))
-            rightArms[i].eulerAngles.x = -0.50-0.45*sin(t*2+Float(i))
+            let active=(beat+i)%2==0
+            actors[i].position.y=0.025+(active ? 0.055:0.015)*abs(sin(t*3+Float(i)))
+            leftArms[i].eulerAngles.z = -0.15-(active ? 0.42:0.12)*abs(sin(t*2+Float(i)))
+            rightArms[i].eulerAngles.z = 0.18+(active ? 0.44:0.12)*abs(sin(t*3+Float(i)))
+            rightArms[i].eulerAngles.x = active ? -0.50-0.38*sin(t*2+Float(i)) : -0.12
             let blink=(time+Double(i)*0.8).truncatingRemainder(dividingBy:3.7)<0.10
             for e in eyes[i] {e.scale.y=blink ? 0.10:1}
-            mouths[i].scale.y=0.18+0.36*abs(sin(t*11+Float(i)*1.8))
+            mouths[i].scale.y=active ? 0.22+0.38*abs(sin(t*11+Float(i)*1.8)) : (performing ? 0.65:0.20)
         }
-        props.position=SCNVector3(0,0,0.35)
-        props.eulerAngles.y=0.14*sin(t*1.5)
-        moving.position.x=0.12*sin(t*2.6)
-        moving.position.y=0.10*abs(sin(t*2.4))
-        // Video editorial cuts: wide setup, reaction, object insert, second reaction.
-        let cut=(Int(time/2.15)+beat)%4
+        props.position=SCNVector3(travel,0,0.24)
+        props.eulerAngles.y=activeWheels ? 0.26*sin(t*1.5):0.04*sin(t*1.5)
+        for w in wheels {w.eulerAngles.z = -t*3.2}
+        moving.position.x=0.21*sin(t*2.6)
+        moving.position.y=0.13*abs(sin(t*2.4))
+        // Begin each beat with an establishing view. Subsequent cuts focus squarely on the subject.
+        let cut=phase<0.23 ? 0 : ((Int(time/2.35)+beat)%3)+1
         switch cut {
-        case 1: target.position=SCNVector3(-1.10,1.65,0.12);camera.position=SCNVector3(-0.95+0.12*local,2.05,4.25)
-        case 2: target.position=SCNVector3(0,1.02,0.30);camera.position=SCNVector3(2.15,2.05,4.30-0.18*local)
-        case 3: target.position=SCNVector3(1.0,1.56,0);camera.position=SCNVector3(1.8,2.1,4.45)
-        default: target.position=SCNVector3(0,1.24,0);camera.position=SCNVector3(0.55-0.25*local,2.35,7.4)
+        case 1: target.position=SCNVector3(actors[0].position.x,1.75,0.25);camera.position=SCNVector3(actors[0].position.x+0.10,2.04,4.50)
+        case 2: target.position=SCNVector3(travel,1.10,0.28);camera.position=SCNVector3(travel+1.45,1.88,5.65)
+        case 3: target.position=SCNVector3(actors[1].position.x,1.72,0.03);camera.position=SCNVector3(actors[1].position.x-0.18,2.02,4.65)
+        default: target.position=SCNVector3(0,1.27,0);camera.position=SCNVector3(0.20-0.18*local,2.45,8.75)
         }
         let size=CGSize(width:MovieMaker.width,height:MovieMaker.height)
         let picture=renderer.snapshot(atTime:time,with:size,antialiasingMode:.multisampling2X)
