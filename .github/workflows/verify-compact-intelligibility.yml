@@ -1,0 +1,54 @@
+name: Check compact Fenrir intelligibility
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-compact-intelligibility.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  transcribe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Retrieve paired audio from successful comparison
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 52211078971 --name voice-quality-comparison --dir samples
+      - name: Install local speech recognizer
+        run: pip install faster-whisper==1.1.1
+      - name: Compare automatically recognized words
+        run: |
+          python - <<'PY'
+          from faster_whisper import WhisperModel
+          import re, json, pathlib
+          model=WhisperModel('tiny.en',device='cpu',compute_type='int8',cpu_threads=2)
+          lines=json.load(open('samples/quality.json'))
+          def words(x):return re.findall(r"[a-z0-9]+",x.lower())
+          def edit(a,b):
+              prev=list(range(len(b)+1))
+              for i,x in enumerate(a,1):
+                  row=[i]
+                  for j,y in enumerate(b,1):row.append(min(prev[j]+1,row[-1]+1,prev[j-1]+(x!=y)))
+                  prev=row
+              return prev[-1]
+          totals=[0,0];count=0
+          for i in (0,1,5,6,8):
+              truth=words(lines[i]['text']);count+=len(truth)
+              print('Expected:',lines[i]['text'])
+              for k,kind in enumerate(('full','compact')):
+                  seg,_=model.transcribe(f'samples/{i:02d}-{kind}.wav',language='en',beam_size=3,condition_on_previous_text=False,vad_filter=False)
+                  text=' '.join(s.text.strip() for s in seg)
+                  err=edit(truth,words(text));totals[k]+=err
+                  print(kind,repr(text),'errors',err)
+          print('Full precision WER:',totals[0]/count,'Compact WER:',totals[1]/count,'Reference words:',count)
+          # ASR is imperfect; compact must be at least approximately as intelligible as full model.
+          assert totals[1]<=totals[0]+3,(totals,count)
+          assert totals[1]/count<0.25,(totals,count)
+          print('PASS: compact speech transcription remains comparable to original')
+          PY
