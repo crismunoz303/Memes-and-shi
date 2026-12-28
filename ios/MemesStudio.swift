@@ -45,6 +45,7 @@ struct Story: Codable, Identifiable {
     let title: String
     let kind: String
     let lines: [String]
+    var look: Int? = nil
 }
 struct Stories: Codable { let variants: [Story] }
 struct Exported: Identifiable {
@@ -161,8 +162,40 @@ enum Writer {
         if ["food","restaurant","microwave","kitchen","pizza","cooking","burger","snack","eat"].contains(where: words.contains) { return "food" }
         return "comedy"
     }
+    static func referenceVisuals(_ info:ReferenceInfo) -> [Story]? {
+        guard !info.transcript.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {return nil}
+        let words=info.combined
+        let subject:String, kind:String
+        if words.contains("fridge") || words.contains("refrigerator") {subject="Fridge";kind="vehicle"}
+        else if words.contains("couch") || words.contains("sofa") {subject="Couch";kind="comedy"}
+        else if words.contains("phone") || words.contains("alarm") {subject="Phone";kind="phone"}
+        else if ["car","vehicle","truck","wheel","drive"].contains(where:words.contains) {subject="Vehicle";kind="vehicle"}
+        else if ["food","pizza","snack","restaurant","lunch","burger","kitchen"].contains(where:words.contains) {subject="Snack Machine";kind="food"}
+        else if ["house","room","home"].contains(where:words.contains) {subject="House";kind="house"}
+        else {kind=category(info);subject=kind=="engineering" ? "Machine":kind=="food" ? "Food":"Comedy"}
+        let count=5
+        var lines:[String]=[]
+        if !info.timedWords.isEmpty {
+            for i in 0..<count {
+                let start=Double(i)*info.duration/Double(count),end=Double(i+1)*info.duration/Double(count)
+                let part=info.timedWords.filter{$0.start>=start && $0.start<end}.map{$0.text}.joined(separator:" ")
+                lines.append(part.isEmpty ? subject : String(part.prefix(240)))
+            }
+        } else {
+            let w=info.transcript.split(separator:" ")
+            for i in 0..<count {
+                let start=i*w.count/count,end=(i+1)*w.count/count
+                let part=w[start..<end].joined(separator:" ")
+                lines.append(part.isEmpty ? subject : String(part.prefix(240)))
+            }
+        }
+        return (0..<3).map {index in
+            Story(title:subject+" · "+["Workshop Cut","Street Cut","Studio Cut"][index],kind:kind,lines:lines,look:index)
+        }
+    }
     static func generate(_ info: ReferenceInfo, keepAudio: Bool) async -> ([Story], String) {
         let category = category(info)
+        if keepAudio,let visuals=referenceVisuals(info) {return (visuals,"Audio-directed visual variants")}
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             if case .available = SystemLanguageModel.default.availability {
@@ -183,13 +216,13 @@ enum Writer {
                             story.lines.allSatisfy { !$0.isEmpty && $0.count < 180 } &&
                             ["engineering","food","comedy","vehicle","house","phone"].contains(story.kind)
                         }
-                        if valid.count == 3, Set(valid.map(\.title)).count == 3 { return (valid, "Apple Intelligence · original scripts") }
+                        if valid.count == 3, Set(valid.map(\.title)).count == 3 { return (valid.enumerated().map{i,s in var v=s;v.look=i;return v}, "Apple Intelligence · original scripts") }
                     }
                 } catch { /* deterministic fallback is always available */ }
             }
         }
         #endif
-        return (fallback(category), "Local template engine · original scripts")
+        return (fallback(category).enumerated().map { i,s in var v=s;v.look=i;return v }, "Local template engine · original scripts")
     }
     static func fallback(_ category: String) -> [Story] {
         let builds = [
@@ -385,10 +418,9 @@ enum MovieMaker {
             offset+=Double(max(1,Int(ceil((seconds+0.22)*Double(fps)))))/Double(fps)
         }
         let info=ReferenceInfo(duration:duration,labels:["machine"],transcript:story.lines.joined(separator:" "),recognizedText:"",timedWords:cues)
-        let variants=[
-            Story(title:"The Snack Delivery Bed",kind:"engineering",lines:["A motorized snack machine","Couch with moving platform","A kitchen delivery cart","Snack machine goes out of control"]),
-            Story(title:"The Robot Food Truck",kind:"vehicle",lines:["A tiny car at the workshop","Build a restaurant food truck","A wheeled delivery cart","The machine wins the race"])
-        ]
+        let (variants,_)=await Writer.generate(info,keepAudio:true)
+        guard variants.count==3, Set(variants.map(\.title)).count==3,
+              variants.allSatisfy({$0.title.lowercased().contains("fridge")}) else {throw StudioError.message("Smoke test: audio-directed story generation did not preserve topic.")}
         var outputs=[source]
         for (index,s) in variants.enumerated() {
             let temp=dir.appendingPathComponent("variant-\(index)",isDirectory:true)
@@ -417,7 +449,7 @@ enum MovieMaker {
         // Retain only final videos and visual review frames, no temporary audio files.
         try? FileManager.default.removeItem(at:voiceDir)
         for i in variants.indices {try? FileManager.default.removeItem(at:dir.appendingPathComponent("variant-\(i)"))}
-        try Data("PASS: Three multi-beat MP4s, original narration, two same-audio remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
+        try Data("PASS: Four multi-beat MP4s, original narration, three audio-directed remixes, \(String(format:"%.2f",duration)) seconds each, 720x1280, changing frames and audio tracks.".utf8).write(to:home.appendingPathComponent("smoke-result.txt"))
     }
     private static func encode(story:Story, beats:[Beat], url:URL, cancel:Cancellation, referenceCaptions:[TimedWord]?=nil, progress:(Double)->Void) throws {
         let writer = try AVAssetWriter(outputURL:url,fileType:.mp4)
@@ -583,6 +615,9 @@ final class SceneEngine {
     private let moving = SCNNode()
     private let kind: String
     private let title: String
+    private let look: Int
+    private let handTool = SCNNode()
+    private let glass = SCNNode()
     private let city = SCNNode()
     private let interior = SCNNode()
     private let floorNode = SCNNode()
@@ -611,12 +646,13 @@ final class SceneEngine {
     @discardableResult private static func cyl(_ parent:SCNNode,_ x:Float,_ y:Float,_ z:Float,_ r:CGFloat,_ h:CGFloat,_ hex:UInt32) -> SCNNode {
         let g=SCNCylinder(radius:r,height:h);g.radialSegmentCount=20;return part(g,hex,x,y,z,parent)
     }
-    private static func actor(_ skin:UInt32,_ shirt:UInt32,_ hair:UInt32) -> (SCNNode,SCNNode,SCNNode,[SCNNode],SCNNode) {
+    private static func actor(_ skin:UInt32,_ shirt:UInt32,_ hair:UInt32,_ cap:Bool=false) -> (SCNNode,SCNNode,SCNNode,[SCNNode],SCNNode) {
         let n=SCNNode()
         // Rounded stylized clay figures with shoes, stitched sweatshirt, glasses-free faces.
         for s:Float in [-1,1] {
-            box(n,s*0.23,0.38,0,0.36,0.68,0.37,0x29364b,0.10)
-            box(n,s*0.23,0.12,0.10,0.39,0.22,0.57,0xeee6d3,0.10)
+            let leg=SCNNode();leg.name=s<0 ? "leftLeg":"rightLeg";leg.position=SCNVector3(s*0.23,0.70,0);n.addChildNode(leg)
+            box(leg,0,-0.32,0,0.36,0.68,0.37,0x29364b,0.10)
+            box(leg,0,-0.58,0.10,0.39,0.22,0.57,0xeee6d3,0.10)
         }
         box(n,0,1.04,0,0.98,0.94,0.55,shirt,0.21)
         box(n,0,0.76,0.279,0.48,0.22,0.065,shirt,0.07)
@@ -631,6 +667,11 @@ final class SceneEngine {
             let x=Float(i-2)*0.18
             let tuft=ball(n,x,2.25+Float(i%2)*0.07,0.25,0.17,hair,1.15,1.05,0.70)
             tuft.eulerAngles.z=Float(i-2)*0.17
+        }
+        if cap {
+            ball(n,0,2.26,-0.02,0.49,0x344a63,1.12,0.46,1.05)
+            let brim=box(n,0,2.22,0.49,0.83,0.085,0.39,0x344a63,0.04);brim.eulerAngles.x=0.10
+            box(n,0,2.38,0.27,0.20,0.12,0.035,0xf0cc89,0.02)
         }
         var eyeNodes:[SCNNode]=[]
         for s:Float in [-1,1] {
@@ -652,12 +693,14 @@ final class SceneEngine {
         return (n,arm(-1),arm(1),eyeNodes,mouth)
     }
     init(story:Story) throws {
-        self.kind=story.kind;self.title=story.title.lowercased()
+        self.kind=story.kind;self.title=story.title.lowercased();self.look=abs(story.look ?? 0)%3
         let kind=story.kind
         guard let gpu=MTLCreateSystemDefaultDevice() else { throw StudioError.message("3D rendering requires a Metal device.") }
         renderer=SCNRenderer(device:gpu,options:nil)
-        let a=Self.actor(0xb97750,0x297f8a,0x33263c)
-        let b=Self.actor(0xe9b37b,0xf2a446,0x54362d)
+        let palettes:[(UInt32,UInt32,UInt32,UInt32)]=[(0xb97750,0x297f8a,0xe9b37b,0xf2a446),(0xd09872,0x586aa5,0x8f593d,0xdd795b),(0xa96e52,0x825f9e,0xe1a681,0x5c9275)]
+        let p=palettes[abs(story.look ?? 0)%3]
+        let a=Self.actor(p.0,p.1,0x33263c,story.look==1)
+        let b=Self.actor(p.2,p.3,0x54362d,story.look != 1)
         actors=[a.0,b.0];leftArms=[a.1,b.1];rightArms=[a.2,b.2];eyes=[a.3,b.3];mouths=[a.4,b.4]
         scene.background.contents=Artwork.color(0xc18b97)
         let floor=SCNFloor();floor.reflectivity=0.03;_ = Self.part(floor,0x85899e,0,0,0,floorNode);scene.rootNode.addChildNode(floorNode)
@@ -679,7 +722,7 @@ final class SceneEngine {
         for i in -4...4 { Self.box(city,Float(i),0.70,-2.5,0.09,1.05,0.10,0x555d79,0.02) }
         Self.box(city,0,1.16,-2.5,8.5,0.10,0.12,0x6d6c8e,0.02)
         // A deliberately distinct workshop interior for invention setups.
-        Self.box(interior,0,2.4,-3.0,9.5,4.8,0.22,0x577c82,0.01)
+        Self.box(interior,0,3.9,-3.0,13.5,7.8,0.22,[0x577c82,0x94795f,0x515c82][look],0.01)
         Self.box(interior,0,1.0,-2.82,9.5,0.10,0.08,0x7ba0a3,0.015)
         Self.box(interior,-2.35,2.25,-2.74,1.9,1.25,0.10,0x2b4357,0.05)
         for x:Float in [-3.02,-2.35,-1.68] {Self.box(interior,x,2.25,-2.66,0.07,1.12,0.04,0xe3c69b,0.02)}
@@ -700,10 +743,18 @@ final class SceneEngine {
             shadow.opacity=0.28
         }
         for a in actors {scene.rootNode.addChildNode(a)}
+        rightArms[0].addChildNode(handTool);handTool.position=SCNVector3(0,-0.55,0.05)
+        Self.box(handTool,0,-0.18,0,0.09,0.38,0.10,0x66798b,0.035)
+        Self.box(handTool,0,-0.39,0,0.26,0.13,0.11,0xb7c5cc,0.035)
+        handTool.isHidden=true
+        rightArms[1].addChildNode(glass);glass.position=SCNVector3(0,-0.58,0.11)
+        Self.cyl(glass,0,0,0,0.105,0.22,0xeee5cb)
+        let rim=Self.cyl(glass,0,0.10,0,0.11,0.03,0xfff5d9);rim.opacity=0.88
+        glass.isHidden=true
         scene.rootNode.addChildNode(props);props.addChildNode(payload);props.addChildNode(moving)
         camera.camera=SCNCamera();camera.camera?.fieldOfView=46;camera.camera?.zFar=70
         scene.rootNode.addChildNode(camera);scene.rootNode.addChildNode(target)
-        let look=SCNLookAtConstraint(target:target);look.isGimbalLockEnabled=true;camera.constraints=[look]
+        let constraint=SCNLookAtConstraint(target:target);constraint.isGimbalLockEnabled=true;camera.constraints=[constraint]
         func light(_ type:SCNLight.LightType,_ color:UInt32,_ intensity:CGFloat,_ pos:SCNVector3)->SCNNode {
             let n=SCNNode();let l=SCNLight();l.type=type;l.color=Artwork.color(color);l.intensity=intensity;n.light=l;n.position=pos;scene.rootNode.addChildNode(n);return n
         }
@@ -728,7 +779,7 @@ final class SceneEngine {
         else {style=kind}
         propStyle=style
         payload.position=SCNVector3Zero
-        interior.isHidden = (style=="vehicle" || style=="fridge") && beat>=2
+        interior.isHidden = (style=="vehicle" || style=="fridge") && (beat>=2 || look==1)
         city.isHidden = !interior.isHidden
         switch style {
         case "fridge":
@@ -748,6 +799,11 @@ final class SceneEngine {
                 if beat>1 {
                     for x:Float in [-0.34,0.34] {Self.ball(payload,x,0.35,0.49,0.13,0xffdd85,1,0.7,0.35)}
                     Self.box(payload,0,1.8,0.47,0.43,0.22,0.07,0x397e89,0.035)
+                }
+                if beat>=1 {
+                    let ring=Self.part(SCNTorus(ringRadius:0.21,pipeRadius:0.042),0x364052,0,2.03,0.23,payload)
+                    ring.eulerAngles.x = Float.pi/3
+                    Self.box(payload,0,1.90,0.22,0.055,0.32,0.065,0x465565,0.015)
                 }
                 if beat>2 {
                     Self.box(payload,0,2.11,0,0.52,0.22,0.27,0xe7a756)
@@ -808,10 +864,16 @@ final class SceneEngine {
     func render(beat:Int,phase:Double,time:Double,line:String,caption:String) throws -> UIImage {
         if beat != lastBeat || line != storyLine {buildProps(line,beat);lastBeat=beat;storyLine=line}
         let local=Float(phase),t=Float(time)
-        let travel=propStyle=="fridge" && activeWheels ? 0.43*sin(t*1.65):0
+        let l=line.lowercased()
+        let building=["attach","build","install","wheel","fix","motor"].contains{l.contains($0)}
+        let walking=["run","drive","deliver","lost","race","walk"].contains{l.contains($0)}
+        let payoff=["milk","job","charging","pay","rating","congratulations"].contains{l.contains($0)}
+        let travel=propStyle=="fridge" && activeWheels ? (walking ? -0.55+1.10*local:0.10*sin(t*1.65)):0
         let performing=beat>0 && phase>0.28
-        actors[0].position=SCNVector3(-1.36+0.12*sin(t*1.2),0,0.18)
-        actors[1].position=SCNVector3(1.40,0,-0.18);actors[1].isHidden=false
+        actors[0].position=SCNVector3(-1.30+(building ? 0.19*local:0.08*sin(t*1.2)),0,0.18)
+        actors[1].position=SCNVector3(1.31+(walking ? -0.28*local:0),0,-0.18);actors[1].isHidden=false
+        handTool.isHidden = !building
+        glass.isHidden = !payoff
         actors[0].eulerAngles.y=0.21+0.13*sin(t*1.7)
         actors[1].eulerAngles.y = -0.29+0.13*sin(t*1.6+1)
         for i in 0..<2 {
@@ -822,6 +884,15 @@ final class SceneEngine {
             rightArms[i].eulerAngles.x = active ? -0.50-0.38*sin(t*2+Float(i)) : -0.12
             let blink=(time+Double(i)*0.8).truncatingRemainder(dividingBy:3.7)<0.10
             for e in eyes[i] {e.scale.y=blink ? 0.10:1}
+            if walking {
+                actors[i].childNode(withName:"leftLeg",recursively:false)?.eulerAngles.x=0.35*sin(t*8+Float(i))
+                actors[i].childNode(withName:"rightLeg",recursively:false)?.eulerAngles.x = -0.35*sin(t*8+Float(i))
+            } else {
+                actors[i].childNode(withName:"leftLeg",recursively:false)?.eulerAngles.x=0
+                actors[i].childNode(withName:"rightLeg",recursively:false)?.eulerAngles.x=0
+            }
+            if building && i==0 {rightArms[i].eulerAngles.x = -0.92+0.20*sin(t*5);rightArms[i].eulerAngles.z=0.48}
+            if payoff && i==1 {rightArms[i].eulerAngles.x = -1.15;rightArms[i].eulerAngles.z=0.30}
             mouths[i].scale.y=active ? 0.22+0.38*abs(sin(t*11+Float(i)*1.8)) : (performing ? 0.65:0.20)
         }
         props.position=SCNVector3(travel,0,0.24)
@@ -830,12 +901,12 @@ final class SceneEngine {
         moving.position.x=0.21*sin(t*2.6)
         moving.position.y=0.13*abs(sin(t*2.4))
         // Begin each beat with an establishing view. Subsequent cuts focus squarely on the subject.
-        let cut=phase<0.23 ? 0 : ((Int(time/2.35)+beat)%3)+1
+        let cut=phase<0.23 ? 0 : ((Int(time/2.35)+beat+look)%3)+1
         switch cut {
         case 1: target.position=SCNVector3(actors[0].position.x,1.75,0.25);camera.position=SCNVector3(actors[0].position.x+0.10,2.04,4.50)
         case 2: target.position=SCNVector3(travel,1.10,0.28);camera.position=SCNVector3(travel+1.45,1.88,5.65)
         case 3: target.position=SCNVector3(actors[1].position.x,1.72,0.03);camera.position=SCNVector3(actors[1].position.x-0.18,2.02,4.65)
-        default: target.position=SCNVector3(0,1.27,0);camera.position=SCNVector3(0.20-0.18*local,2.45,8.75)
+        default: target.position=SCNVector3(0,1.27,0);camera.position=SCNVector3(0.20-0.18*local,2.40,8.45)
         }
         let size=CGSize(width:MovieMaker.width,height:MovieMaker.height)
         let picture=renderer.snapshot(atTime:time,with:size,antialiasingMode:.multisampling2X)
