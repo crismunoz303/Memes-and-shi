@@ -9,8 +9,8 @@ permissions:
   contents: read
 jobs:
   convert:
-    runs-on: macos-15
-    timeout-minutes: 110
+    runs-on: macos-26 # Standard free ARM runner; alternate image after repeated capacity cancellations
+    timeout-minutes: 140
     permissions:
       contents: read
       actions: read
@@ -198,6 +198,14 @@ jobs:
           xcrun simctl launch "$DEVICE" com.sensei.memesstudio | tee simulator-launch.log
           sleep 5
           xcrun simctl io "$DEVICE" screenshot staging/Simulator-initial-screen.png
+          xcrun simctl terminate "$DEVICE" com.sensei.memesstudio || true
+          # Run real UI test with an app-owned synthetic fixture; production
+          # Release does not include the debug-only test import control.
+          xcodebuild -project native-app/MemesStudio.xcodeproj -scheme MemesStudio -configuration Debug \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$PWD/simulator-build" \
+            -resultBundlePath "$PWD/simulator-smoke.xcresult" -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- test 2>&1 | tee simulator-ui-test.log
+          grep -q 'TEST SUCCEEDED' simulator-ui-test.log
           xcrun simctl shutdown "$DEVICE"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -207,6 +215,8 @@ jobs:
             device-build.log
             simulator-build.log
             simulator-launch.log
+            simulator-ui-test.log
+            simulator-smoke.xcresult/
             staging/Simulator-initial-screen.png
           if-no-files-found: warn
           retention-days: 7
