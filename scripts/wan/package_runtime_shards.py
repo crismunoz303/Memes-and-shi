@@ -108,7 +108,7 @@ def publish_to_draft(file,repo,tag):
     require(len(matches)==1,"Draft asset was not confirmed")
     verify_draft_asset(file,repo,tag,matches[0])
 
-def run(catalog,local,output,repo=None,source_tag=None,target_tag=None):
+def run(catalog,local,output,repo=None,source_tag=None,target_tag=None,manifest_output=None):
     records=validate_catalog(catalog)
     online=repo is not None
     if online:
@@ -175,7 +175,13 @@ def run(catalog,local,output,repo=None,source_tag=None,target_tag=None):
         distribution.write_text(json.dumps(dict(schema=1,sourceRevision=REV,converterRevision=CONVERTER,
             shards=shard_records,resourceManifest=file_record(resource,root),notices=file_record(notices,root)),indent=2)+"\n")
         for p in (resource,notices,distribution):
-            if online: publish_to_draft(p,repo,target_tag)
+            if online:
+                publish_to_draft(p,repo,target_tag)
+                if manifest_output is not None:
+                    manifest_output.mkdir(parents=True,exist_ok=True)
+                    dest=manifest_output/p.name
+                    require(not dest.exists(), "Manifest output already exists")
+                    shutil.copyfile(p,dest)
             else:
                 require(not (output/p.name).exists(),"Local output already exists")
                 shutil.move(p,output/p.name)
@@ -189,5 +195,6 @@ if __name__=="__main__":
     p.add_argument("--repo")
     p.add_argument("--source-draft")
     p.add_argument("--target-draft")
+    p.add_argument("--manifest-output-directory",type=Path)
     a=p.parse_args()
-    run(json.loads(a.catalog.read_text()),a.local_archives,a.output_directory,a.repo,a.source_draft,a.target_draft)
+    run(json.loads(a.catalog.read_text()),a.local_archives,a.output_directory,a.repo,a.source_draft,a.target_draft,a.manifest_output_directory)

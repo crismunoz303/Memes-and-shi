@@ -1,0 +1,51 @@
+name: Package complete verified FastWan runtime (draft only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wan-runtime-packaging
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SOURCE_TAG: native-model-development-staging
+      RUNTIME_TAG: native-runtime-verified-staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify complete pinned catalog before any release writes
+        run: |
+          set -euxo pipefail
+          PYTHONPATH=scripts/wan python -m unittest discover -s scripts/wan/tests -v
+          PYTHONPATH=scripts/wan python -c 'import json; from package_runtime_shards import validate_catalog; print(len(validate_catalog(json.load(open("scripts/wan/development-artifact-catalog.json")))))'
+      - name: Create or verify unpublished runtime staging release
+        run: |
+          set -euo pipefail
+          gh release view "$SOURCE_TAG" --repo "$REPO" --json isDraft | jq -e '.isDraft == true'
+          if ! gh release view "$RUNTIME_TAG" --repo "$REPO" --json isDraft >/tmp/runtime-draft.json; then
+            gh release create "$RUNTIME_TAG" --repo "$REPO" --draft --target "$GITHUB_SHA" --title 'Verified runtime staging — not an app release' --notes 'Model assets only. No physical-device generation or application acceptance claimed. Keep unpublished pending verification.'
+          fi
+          gh release view "$RUNTIME_TAG" --repo "$REPO" --json isDraft | jq -e '.isDraft == true'
+      - name: Package and verify all 59 compiled stages in sequential shards
+        run: |
+          set -euxo pipefail
+          python scripts/wan/package_runtime_shards.py scripts/wan/development-artifact-catalog.json \
+            --repo "$REPO" --source-draft "$SOURCE_TAG" --target-draft "$RUNTIME_TAG" \
+            --manifest-output-directory runtime-manifests
+          cd runtime-manifests
+          sha256sum resource-manifest.json distribution-manifest.json wan-runtime-notices.zip | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-runtime-manifests
+          path: runtime-manifests/
+          if-no-files-found: error
+          retention-days: 7
