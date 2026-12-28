@@ -1,0 +1,43 @@
+name: Verify native Fenrir voice
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fenrir-native-preview.yml']
+  workflow_dispatch:
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install matching offline engine
+        run: pip install sherpa-onnx==1.12.20 numpy soundfile
+      - name: Download official Kokoro v1.0 model
+        run: |
+          curl -fL --retry 3 -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
+          tar -xjf model.tar.bz2
+      - name: Synthesize and validate actual Fenrir output
+        run: |
+          mkdir -p previews
+          python - <<'PY'
+          import sherpa_onnx as s, numpy as np, soundfile as sf
+          root='kokoro-multi-lang-v1_0'
+          model=s.OfflineTtsKokoroModelConfig(model=root+'/model.onnx',voices=root+'/voices.bin',tokens=root+'/tokens.txt',data_dir=root+'/espeak-ng-data',lexicon=root+'/lexicon-us-en.txt,'+root+'/lexicon-zh.txt')
+          config=s.OfflineTtsConfig(model=s.OfflineTtsModelConfig(kokoro=model,num_threads=2,provider='cpu'),max_num_sentences=1,silence_scale=0.2)
+          assert config.validate()
+          engine=s.OfflineTts(config)
+          text="Bro built a fridge with wheels so it could bring him snacks. Now it delivers food downtown, and he still has to get up. His fridge has a job."
+          audio=engine.generate(text,sid=14,speed=1.06)
+          a=np.asarray(audio.samples, dtype=np.float32)
+          duration=len(a)/audio.sample_rate
+          rms=float(np.sqrt(np.mean(a*a)))
+          assert audio.sample_rate==24000 and 3<duration<30 and np.isfinite(a).all() and rms>0.001
+          sf.write('previews/Fenrir_Native_Engine.wav',a,audio.sample_rate)
+          print(f'PASS: Kokoro v1.0, speaker 14, {duration:.2f}s, RMS {rms:.4f}')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-fenrir-audition
+          path: previews/
