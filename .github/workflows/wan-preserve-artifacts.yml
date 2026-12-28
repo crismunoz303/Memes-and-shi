@@ -26,7 +26,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RELEASE_TAG: native-model-development-staging
-      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18027862610 18028696551' }}
+      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18027419595 18029750525 18029951301' }}
     steps:
       - name: Verify complete development artifacts and preserve them in an unpublished draft
         shell: bash
@@ -51,6 +51,13 @@ jobs:
               unzip -p "$file" '*/conversion-manifest.json' | jq -e '.blocks | length == 5' >/dev/null
             elif [[ "$name" == wan-t5-layer00-* ]]; then
               unzip -p "$file" '*/T5Layer00.build.json' | jq -e '.all_int8_identical == true and .all_scales_carry_s == true and .vector_post_mul_for_rescaled == true' >/dev/null
+            elif [[ "$name" =~ ^wan-t5-layers([0-9]+)-([0-9]+)-and-reference-checkpoint$ ]]; then
+              start=$((10#${BASH_REMATCH[1]})); end=$((10#${BASH_REMATCH[2]}))
+              for layer in $(seq "$start" "$end"); do
+                stage=$(printf 'T5Layer%02d' "$layer")
+                unzip -p "$file" "*/$stage.build.json" | jq -e '.all_int8_identical == true and .all_scales_carry_s == true and .vector_post_mul_for_rescaled == true' >/dev/null
+              done
+              unzip -p "$file" '*/verified-checkpoint/checkpoint.json' | jq -e --argjson end "$end" '.layer == $end' >/dev/null
             fi
           done
           # Draft only; not published or advertised as an app release.
