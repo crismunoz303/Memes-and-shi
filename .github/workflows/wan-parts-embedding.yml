@@ -31,6 +31,25 @@ jobs:
           old="FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/main/"
           assert s.count(old)==1
           p.write_text(s.replace(old,f'FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/{os.environ["WAN_REV"]}/'))
+          # Diffusers 0.36.0 returns real, interleaved cos/sin tuples rather
+          # than the old complex tensor. Match its published forward operator:
+          # cos[...,0::2], sin[...,1::2], then duplicate into half-split layout.
+          p=Path("upstream/tools/ane_probe/scripts/wan_probe.py")
+          s=p.read_text()
+          old="    f = freqs[0, 0]"
+          assert s.count(old)==1
+          p.write_text(s.replace(old, """    if isinstance(freqs, tuple):
+                  cos, sin = freqs
+                  assert cos.ndim == 4 and cos.shape == sin.shape
+                  assert cos.shape[0] == cos.shape[2] == 1 and cos.shape[-1] == 128
+                  c0, s0 = cos[0, :, 0, :], sin[0, :, 0, :]
+                  assert torch.equal(c0[:, 0::2], c0[:, 1::2])
+                  assert torch.equal(s0[:, 0::2], s0[:, 1::2])
+                  c, s = c0[:, 0::2].float(), s0[:, 1::2].float()
+                  assert torch.isfinite(c).all() and torch.isfinite(s).all()
+                  assert torch.allclose(c*c+s*s, torch.ones_like(c), atol=1e-5)
+                  return torch.cat([c, c], -1).contiguous(), torch.cat([s, s], -1).contiguous()
+              f = freqs[0, 0]"""))
           PY
       - uses: actions/setup-python@v5
         with:

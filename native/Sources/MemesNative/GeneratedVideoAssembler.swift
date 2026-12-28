@@ -60,7 +60,7 @@ public enum GeneratedVideoAssembler {
         let sourceRange = CMTimeRange(start: .zero, duration: sourceDuration)
         let originalAudio = try await referenceAsset.loadTracks(withMediaType: .audio)
         for source in originalAudio {
-            let overlap = CMTimeRangeGetIntersection(try await source.load(.timeRange), sourceRange)
+            let overlap = CMTimeRangeGetIntersection(try await source.load(.timeRange), otherRange: sourceRange)
             guard overlap.isValid, overlap.duration > .zero else { continue }
             guard let audio = composition.addMutableTrack(withMediaType: .audio,
                                                            preferredTrackID: kCMPersistentTrackID_Invalid)
