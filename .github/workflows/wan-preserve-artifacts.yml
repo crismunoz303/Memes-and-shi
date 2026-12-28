@@ -26,7 +26,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       RELEASE_TAG: native-model-development-staging
-      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18027419595 18029750525 18029951301' }}
+      ARTIFACT_IDS: ${{ inputs.artifact_ids || '18030543720 18030670953 18031416263' }}
     steps:
       - name: Verify complete development artifacts and preserve them in an unpublished draft
         shell: bash
@@ -49,6 +49,11 @@ jobs:
             unzip -tq "$file"
             if [[ "$name" == wan-blocks-from-* ]]; then
               unzip -p "$file" '*/conversion-manifest.json' | jq -e '.blocks | length == 5' >/dev/null
+            elif [[ "$name" == wan-support-runtime ]]; then
+              mkdir -p "staging/support-$id"
+              unzip -q "$file" -d "staging/support-$id"
+              (cd "staging/support-$id/support-stage" && sha256sum -c ../support-SHA256.txt)
+              rm -rf "staging/support-$id"
             elif [[ "$name" == wan-t5-layer00-* ]]; then
               unzip -p "$file" '*/T5Layer00.build.json' | jq -e '.all_int8_identical == true and .all_scales_carry_s == true and .vector_post_mul_for_rescaled == true' >/dev/null
             elif [[ "$name" =~ ^wan-t5-layers([0-9]+)-([0-9]+)-and-reference-checkpoint$ ]]; then

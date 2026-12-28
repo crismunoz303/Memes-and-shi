@@ -14,9 +14,9 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
-        start: [0, 5, 10, 15, 20, 25]
+        start: [5] # Other 25 stages passed; finish the missing batch only.
     env:
       WAN_REV: 3e187042a324f6f5fb68fd22110a78725253de8f
       START: ${{ matrix.start }}
