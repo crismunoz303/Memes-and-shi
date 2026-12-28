@@ -30,3 +30,24 @@ targets:
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         MARKETING_VERSION: 2.0
         CURRENT_PROJECT_VERSION: 2
+  MemesStudioUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: MemesStudio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sensei.memesstudio.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: 5.0
+schemes:
+  MemesStudio:
+    build:
+      targets:
+        MemesStudio: all
+        MemesStudioUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - name: MemesStudioUITests

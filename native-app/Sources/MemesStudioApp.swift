@@ -40,6 +40,22 @@ final class StudioModel: ObservableObject {
 
     var canGenerate: Bool { reference != nil && modelsReady && !busy }
 
+    #if DEBUG && targetEnvironment(simulator)
+    // Explicit simulator-only harness. Uses the real production import entry;
+    // excluded completely from the shipped Release IPA.
+    func importSmokeFixture(valid: Bool) async {
+        guard ProcessInfo.processInfo.arguments.contains("--ui-smoke") else { return }
+        let name = valid ? "UI-smoke-reference.mp4" : "UI-smoke-invalid.mp4"
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at:url) }
+        do {
+            let data = valid ? Data(base64Encoded:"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")! : Data("invalid synthetic video".utf8)
+            try data.write(to:url,options:.atomic)
+            await importFile(url)
+        } catch { self.error=error.localizedDescription }
+    }
+    #endif
+
     func restore() async {
         guard !restored else { return }
         restored = true
@@ -304,11 +320,19 @@ struct StudioView: View {
                     Text("Original visuals. Your audio. On your iPhone.").foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 12) {
                         Label(model.sourceName, systemImage: model.reference == nil ? "film" : "checkmark.circle.fill")
-                            .font(.headline)
+                            .font(.headline).accessibilityIdentifier("reference-name")
                         HStack {
                             PhotosPicker(selection: $photos, matching: .videos) { Label("Photos", systemImage: "photo.on.rectangle") }
                             Button { chooseFile = true } label: { Label("Files", systemImage: "folder") }
                         }.buttonStyle(.bordered).disabled(model.busy)
+                        #if DEBUG && targetEnvironment(simulator)
+                        if ProcessInfo.processInfo.arguments.contains("--ui-smoke") {
+                            Button("Import synthetic UI fixture") { Task { await model.importSmokeFixture(valid:true) } }
+                                .accessibilityIdentifier("import-ui-fixture").disabled(model.busy)
+                            Button("Import malformed UI fixture") { Task { await model.importSmokeFixture(valid:false) } }
+                                .accessibilityIdentifier("import-ui-invalid").disabled(model.busy)
+                        }
+                        #endif
                         if let r = model.reference {
                             Text(String(format: "%.1f seconds · %d clips per variant", r.timeline.sourceDuration, r.timeline.segments.count))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -347,14 +371,14 @@ struct StudioView: View {
                     Button { model.generate() } label: {
                         Label("Generate 3 original variants", systemImage: "sparkles").font(.headline).padding(15)
                             .frame(maxWidth: .infinity).foregroundStyle(.white).background(accent, in: RoundedRectangle(cornerRadius: 14))
-                    }.disabled(!model.canGenerate).opacity(model.canGenerate ? 1 : 0.4)
+                    }.disabled(!model.canGenerate).opacity(model.canGenerate ? 1 : 0.4).accessibilityIdentifier("generate-variants")
                     if model.busy {
                         ProgressView().tint(accent)
                         Button("Stop", role: .destructive) { model.stop() }
                     }
-                    Text(model.stage).font(.subheadline)
-                    Text(model.detail).font(.caption).foregroundStyle(.secondary)
-                    if let error = model.error { Text(error).font(.subheadline).foregroundStyle(.red) }
+                    Text(model.stage).font(.subheadline).accessibilityIdentifier("studio-stage")
+                    Text(model.detail).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("studio-detail")
+                    if let error = model.error { Text(error).font(.subheadline).foregroundStyle(.red).accessibilityIdentifier("studio-error") }
                     Text("Exports").font(.title2.bold())
                     if model.exports.isEmpty { Text("No completed videos yet.").foregroundStyle(.secondary) }
                     ForEach(model.exports, id: \.self) { url in
