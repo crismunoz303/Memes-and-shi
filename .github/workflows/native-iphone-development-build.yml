@@ -1,8 +1,5 @@
 name: Native iPhone development build (not a release)
 on:
-  push:
-    branches: [native-dual-model]
-    paths: ['native/**', 'native-app/**', '.github/workflows/native-iphone-development-build.yml']
   workflow_dispatch:
 permissions:
   contents: read

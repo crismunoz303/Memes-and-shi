@@ -1,0 +1,220 @@
+name: Compile calibrated FastWan final stages and native iPhone development app
+on:
+  push:
+    branches: [native-dual-model]
+    paths:
+      - '.github/workflows/wan-t5-compile-and-native-app.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: macos-15
+    timeout-minutes: 110
+    permissions:
+      contents: read
+      actions: read
+    env:
+      WAN_REV: 3e187042a324f6f5fb68fd22110a78725253de8f
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare pinned converter and checkpoint revision
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          git clone https://github.com/TWWinde/MobileDiffuser.git upstream
+          git -C upstream checkout a3b157ce8bab26a6690a9ad6169deaeca9d3110a
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path("upstream/tools/ane_probe/scripts/wan22_http.py")
+          s = p.read_text()
+          old = "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/main/"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,f'FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/{os.environ["WAN_REV"]}/'))
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install 'torch==2.7.0' 'coremltools==9.0' 'numpy==1.26.4' 'diffusers==0.36.0' 'transformers==4.57.6' 'huggingface-hub>=0.34,<1.0' safetensors requests sentencepiece protobuf
+          python -m pip check
+          python -m pip freeze > installed-versions.txt
+      - name: Restore exact verified Linux calibration artifact (not compiled)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18043792670/zip" > calibration.zip
+          test "$(stat -f %z calibration.zip)" = 532937314
+          printf '%s  calibration.zip\n' '38b5dbddcef4dce49a074b0907116e94346a1d351a658df2c279e5609a1a90f1' | shasum -a 256 -c -
+          unzip -tq calibration.zip
+          unzip -q calibration.zip -d prior
+          rm calibration.zip
+      - name: Compile final three layers with exact original structural gates
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          (cd ../prior/upstream && shasum -a 256 -c calibrated-SHA256SUMS.txt)
+          python "$S/convert_wan22_split.py" index
+          python "$S/convert_wan22_split.py" smallfiles
+          cp -R ../prior/upstream/calibration-checkpoint verified-checkpoint
+          python - <<'PY2'
+          import json,sys,shutil
+          from pathlib import Path
+          sys.path.insert(0,str(Path('tools/ane_probe/scripts').resolve()))
+          import t5_layers as M
+          import t5_layer0 as L0
+          checkpoint=json.loads(Path('verified-checkpoint/checkpoint.json').read_text())
+          assert checkpoint['layer']==23 and len(checkpoint['prompts'])==34
+          for layer in (21,22,23):
+              prefix=f'T5Layer{layer:02d}'
+              src=Path('../prior/upstream/calibrated-inputs')
+              report=json.loads((src/f'{prefix}.sims.json').read_text())
+              assert max(report['G1'][g]['e_upd_all'] for g in L0.GROUPS)<=1e-4
+              assert max(report['sim_int8'][g]['e_upd_normal'] for g in L0.GROUPS)<=0.05
+              M.q8_path(layer).parent.mkdir(parents=True,exist_ok=True)
+              M.ldir(layer).mkdir(parents=True,exist_ok=True)
+              shutil.copyfile(src/f'layer{layer:02d}.npz',M.q8_path(layer))
+              shutil.copyfile(src/f'{prefix}.sims.json',M.ldir(layer)/'sims.json')
+              shutil.copyfile(src/f'{prefix}.knobs.json',M.ldir(layer)/'knobs.json')
+          PY2
+          mkdir -p t5-converted
+          for layer in 21 22 23; do
+            python "$S/t5_layers.py" build --layer "$layer" --out "$PWD/t5-converted"
+            name=$(printf 'T5Layer%02d' "$layer")
+            jq -e '.all_int8_identical and .all_scales_carry_s and .vector_post_mul_for_rescaled' "t5-converted/$name.build.json"
+            cp "../prior/upstream/calibrated-inputs/$name.sims.json" "../prior/upstream/calibrated-inputs/$name.knobs.json" t5-converted/
+            rm -f "tools/ane_probe/results/wan22_mac/phase4/q8/$(printf 'layer%02d.npz' "$layer")"
+          done
+          cp LICENSE t5-converted/MobileDiffuser-LICENSE
+          curl -fsSL https://www.apache.org/licenses/LICENSE-2.0.txt -o t5-converted/FastWan-Apache-2.0.txt
+          curl -fsSL "https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/raw/$WAN_REV/README.md" -o t5-converted/FastWan-model-card.md
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: wan-t5-layers21-23-and-reference-checkpoint
+          path: |
+            upstream/t5-converted/
+            upstream/verified-checkpoint/
+            prior/installed-versions.txt
+            installed-versions.txt
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+      - name: Compile authentic final RMSNorm and compare all 34 checkpoint outputs
+        working-directory: upstream
+        run: |
+          set -euxo pipefail
+          S=tools/ane_probe/scripts
+          python ../scripts/wan/convert_t5_final.py "$S" verified-checkpoint final-output
+          test -d final-output/T5Final.mlmodelc
+          test -s final-output/t5_encoder.json
+          test -s final-output/T5Final.build.json
+          cp -R final-output/T5Final.mlmodelc t5-converted/
+          cp final-output/t5_encoder.json final-output/T5Final.build.json t5-converted/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wan-t5-final-runtime
+          path: |
+            upstream/t5-converted/T5Final.mlmodelc/
+            upstream/t5-converted/T5Final.build.json
+            upstream/t5-converted/t5_encoder.json
+            upstream/t5-converted/MobileDiffuser-LICENSE
+            upstream/t5-converted/FastWan-Apache-2.0.txt
+            upstream/t5-converted/FastWan-model-card.md
+            installed-versions.txt
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+      - name: Release temporary model-conversion working files after verified artifact upload
+        if: success()
+        run: |
+          set -euxo pipefail
+          rm -rf "$PWD/upstream" "$PWD/prior"
+          df -h .
+      - name: Compile native regression tests and exercise local pipeline
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift test --package-path native 2>&1 | tee native-test.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-integration-test-report
+          path: native-test.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Prepare Xcode project
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          cd native-app
+          xcodegen generate
+      - name: Compile full local-model iPhone application
+        shell: bash
+        run: |
+          set -euxo pipefail
+          xcodebuild -project native-app/MemesStudio.xcodeproj -scheme MemesStudio -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$PWD/device-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee device-build.log
+          APP="$PWD/device-build/Build/Products/Release-iphoneos/MemesStudio.app"
+          test -f "$APP/MemesStudio"
+          /usr/bin/file "$APP/MemesStudio"
+          /usr/bin/lipo -archs "$APP/MemesStudio" | grep -x arm64
+          plutil -lint "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist" | grep -x com.sensei.memesstudio
+          # This internal binary needs separately installed, verified model assets.
+          # Never silently bundle the old voice weights or SceneKit templates.
+          if find "$APP" -type f | grep -Ei 'fenrir|kokoro|\.safetensors$|\.gguf$'; then
+            echo 'Unexpected old or bundled model asset'; exit 1
+          fi
+          mkdir -p staging/Payload
+          cp -R "$APP" staging/Payload/
+          (cd staging && /usr/bin/zip -q -r MemesStudio-native-development.ipa Payload)
+          unzip -tq staging/MemesStudio-native-development.ipa
+          shasum -a 256 staging/MemesStudio-native-development.ipa | tee staging/IPA.sha256
+          stat -f '%z bytes' staging/MemesStudio-native-development.ipa
+      - name: Build and launch simulator without pretending it generated a video
+        shell: bash
+        run: |
+          set -euxo pipefail
+          xcodebuild -project native-app/MemesStudio.xcodeproj -scheme MemesStudio -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$PWD/simulator-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee simulator-build.log
+          APP="$PWD/simulator-build/Build/Products/Debug-iphonesimulator/MemesStudio.app"
+          codesign --force --sign - "$APP"
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,vs in sorted(d.items(),reverse=True) if "iOS" in k for x in vs if "iPhone" in x["name"] and x.get("isAvailable",True)))')
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" "$APP"
+          xcrun simctl launch "$DEVICE" com.sensei.memesstudio | tee simulator-launch.log
+          sleep 5
+          xcrun simctl io "$DEVICE" screenshot staging/Simulator-initial-screen.png
+          xcrun simctl shutdown "$DEVICE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-iphone-development-compiler-reports
+          path: |
+            device-build.log
+            simulator-build.log
+            simulator-launch.log
+            staging/Simulator-initial-screen.png
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MemesStudio-native-internal-development-IPA
+          path: |
+            staging/MemesStudio-native-development.ipa
+            staging/IPA.sha256
+          if-no-files-found: error
+          retention-days: 7
