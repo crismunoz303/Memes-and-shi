@@ -9,7 +9,7 @@ targets:
   MemesStudio:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Sources, Resources]
     dependencies:
       - package: MemesNative
         product: MemesNative

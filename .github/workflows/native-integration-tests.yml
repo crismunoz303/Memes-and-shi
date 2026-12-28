@@ -1,14 +1,11 @@
 name: Native video pipeline integration tests
 on:
-  push:
-    branches: [native-dual-model]
-    paths: ['native/**', '.github/workflows/native-integration-tests.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-15-intel # Standard free runner; iPhone output is still checked as arm64
+    runs-on: macos-15-intel # Manual diagnostic only; automatic build includes tests
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

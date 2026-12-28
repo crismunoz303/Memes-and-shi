@@ -1,0 +1,10 @@
+Memes & Shi local inference prototype, model and dependency sources:
+Qwen3-VL-2B-Instruct, Qwen project, Apache-2.0:
+https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/tree/89644892e4d85e24eaac8bacfd4f463576704203
+Selected compiled Core ML weights, mlboydaisuke/qwen3-vl-2b-stateful-coreml:
+https://huggingface.co/mlboydaisuke/qwen3-vl-2b-stateful-coreml/tree/d6b9724596491d268b1688ef606263be2471563f
+FastWan2.2-TI2V-5B-FullAttn-Diffusers, FastVideo, Apache-2.0:
+https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/tree/3e187042a324f6f5fb68fd22110a78725253de8f
+MobileDiffuser a3b157ce8bab26a6690a9ad6169deaeca9d3110a, with bundled notices.
+Models are installed separately; FastWan runtime installer retains original notices archive.
+No inference correctness or physical iPhone performance is represented by this development build.

@@ -35,7 +35,13 @@ public final class WanClipGenerator: @unchecked Sendable {
     public init(verifiedResourceRoot: URL) throws {
         let missing = Wan22Pipeline.missingResources(at: verifiedResourceRoot)
         guard missing.isEmpty else { throw WanClipGenerationError.missingAssets(missing) }
-        try ModelResourceManifest.verify(root: verifiedResourceRoot)
+        guard let expected = WanRuntimeInstaller.pinnedResourceManifestSHA256,
+              try ModelResourceManifest.fingerprint(root:verifiedResourceRoot) == expected else {
+            throw WanClipGenerationError.invalidManifest("runtime distribution has not passed the pinned packaging gate")
+        }
+        guard try ModelResourceManifest.verify(root:verifiedResourceRoot) == expected else {
+            throw WanClipGenerationError.invalidManifest("runtime manifest changed during verification")
+        }
         func read(_ name: String) throws -> [String: Any] {
             guard let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: verifiedResourceRoot.appendingPathComponent(name))) as? [String: Any]
             else { throw WanClipGenerationError.invalidManifest(name) }

@@ -2,21 +2,35 @@ name: Native iPhone development build (not a release)
 on:
   push:
     branches: [native-dual-model]
-    paths: ['native-app/**', '.github/workflows/native-iphone-development-build.yml']
+    paths: ['native/**', 'native-app/**', '.github/workflows/native-iphone-development-build.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   development-build:
-    runs-on: macos-15-intel # Standard free runner; iPhone output is still checked as arm64
-    timeout-minutes: 50
+    runs-on: macos-26 # Standard free Apple Silicon runner; combine tests and build
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
+      - name: Compile native regression tests and exercise local pipeline
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift test --package-path native 2>&1 | tee native-test.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-integration-test-report
+          path: native-test.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Prepare Xcode project
         shell: bash
         run: |
           set -euxo pipefail
-          test "$(uname -m)" = x86_64
+          test "$(uname -m)" = arm64
           xcodebuild -version
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           cd native-app

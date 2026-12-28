@@ -121,7 +121,7 @@ final class StudioModel: ObservableObject {
         let qwenMissing = required.contains { !fm.fileExists(atPath: $0.path) }
         modelRoot = root
         qwenPresent = !qwenMissing
-        modelsReady = missing.isEmpty && qwenPresent
+        modelsReady = missing.isEmpty && qwenPresent && WanRuntimeInstaller.available
         diagnosticReport = nil
         error = nil
         if modelsReady { detail = "Both model folders detected. Files are checked before generation." }
@@ -156,6 +156,34 @@ final class StudioModel: ObservableObject {
                     self.error = error.localizedDescription
                     self.stage = "Download not completed. Verified files remain local."
                 }
+            }
+        }
+    }
+
+    func installWan(from folder: URL) {
+        guard !busy, WanRuntimeInstaller.available else { return }
+        busy = true; error = nil; stage = "Verifying runtime archives"
+        task = Task { [weak self] in
+            guard let self else { return }
+            let scope = folder.startAccessingSecurityScopedResource()
+            defer {
+                if scope { folder.stopAccessingSecurityScopedResource() }
+                self.busy = false; self.task = nil
+            }
+            do {
+                let root = try LocalStudioSession.models()
+                try await WanRuntimeInstaller.install(from:folder,to:root) { [weak self] progress in
+                    Task { @MainActor in
+                        guard let self, self.busy else { return }
+                        self.stage = "Verifying and installing FastWan \(progress.completedShards)/\(progress.totalShards)"
+                        self.detail = String(format:"%.2f / %.2f GB verified",Double(progress.completedBytes)/1e9,Double(progress.totalBytes)/1e9)
+                    }
+                }
+                self.selectModelDirectory(root)
+                self.stage = "FastWan runtime files verified"
+            } catch {
+                if Task.isCancelled { self.stage = "Stopped. Verified runtime files are retained." }
+                else { self.error = error.localizedDescription; self.stage = "Runtime installation did not complete." }
             }
         }
     }
@@ -257,6 +285,7 @@ struct StudioView: View {
     @State private var photos: PhotosPickerItem?
     @State private var chooseFile = false
     @State private var chooseModels = false
+    @State private var chooseWanArchives = false
     @State private var player: AVPlayer?
     private let accent = Color(red: 1, green: 0.27, blue: 0.24)
     private let card = Color(red: 0.10, green: 0.12, blue: 0.15)
@@ -291,6 +320,10 @@ struct StudioView: View {
                         }.buttonStyle(.bordered).disabled(model.busy)
                         Button("Download Qwen (3.12 GB, Wi-Fi)") { model.installQwen() }
                             .buttonStyle(.bordered).disabled(model.busy)
+                        if WanRuntimeInstaller.available {
+                            Button("Install FastWan from verified archive folder") { chooseWanArchives = true }
+                                .buttonStyle(.bordered).disabled(model.busy || !model.qwenPresent)
+                        }
                         Button("Test Qwen only") { model.testQwen() }
                             .buttonStyle(.borderedProminent).disabled(model.busy || !model.qwenPresent)
                         Text("Test the 3.12 GB Qwen assets first. The much larger video model is not required for this diagnostic.")
@@ -333,6 +366,10 @@ struct StudioView: View {
                 .fileImporter(isPresented: $chooseFile, allowedContentTypes: [.movie]) { result in
                     if case .success(let url) = result { Task { await model.importFile(url) } }
                     else if case .failure(let error) = result { model.error = error.localizedDescription }
+                }
+                .fileImporter(isPresented: $chooseWanArchives, allowedContentTypes: [.folder]) { result in
+                    if case .success(let url) = result { model.installWan(from:url) }
+                    else if case .failure(let error) = result { model.error=error.localizedDescription }
                 }
                 .fileImporter(isPresented: $chooseModels, allowedContentTypes: [.folder]) { result in
                     if case .success(let url) = result { model.selectModelDirectory(url) }
