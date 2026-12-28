@@ -1,0 +1,89 @@
+# Free manual-only backup. No signing credentials, publishing, model downloads or billing.
+# Keep the original GitHub Actions workflow unchanged.
+workflows:
+  native-iphone-verified:
+    name: Memes & Shi native iPhone regression and IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 80
+    environment:
+      xcode: "26.0.1"
+    scripts:
+      - name: Compile native regression tests and exercise local pipeline
+        script: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          swift test --package-path native 2>&1 | tee native-test.log
+      - name: Prepare Xcode project
+        script: |
+          set -euxo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          cd native-app
+          xcodegen generate
+      - name: Compile full local-model iPhone application
+        script: |
+          set -euxo pipefail
+          xcodebuild -project native-app/MemesStudio.xcodeproj -scheme MemesStudio -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$PWD/device-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee device-build.log
+          APP="$PWD/device-build/Build/Products/Release-iphoneos/MemesStudio.app"
+          test -f "$APP/MemesStudio"
+          /usr/bin/file "$APP/MemesStudio"
+          /usr/bin/lipo -archs "$APP/MemesStudio" | grep -x arm64
+          plutil -lint "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist" | grep -x com.sensei.memesstudio
+          # This internal binary needs separately installed, verified model assets.
+          # Never silently bundle the old voice weights or SceneKit templates.
+          if find "$APP" -type f | grep -Ei 'fenrir|kokoro|\.safetensors$|\.gguf$'; then
+            echo 'Unexpected old or bundled model asset'; exit 1
+          fi
+          mkdir -p staging/Payload
+          cp -R "$APP" staging/Payload/
+          (cd staging && /usr/bin/zip -q -r MemesStudio-native-development.ipa Payload)
+          unzip -tq staging/MemesStudio-native-development.ipa
+          shasum -a 256 staging/MemesStudio-native-development.ipa | tee staging/IPA.sha256
+          stat -f '%z bytes' staging/MemesStudio-native-development.ipa
+      - name: Build and launch simulator without pretending it generated a video
+        script: |
+          set -euxo pipefail
+          xcodebuild -project native-app/MemesStudio.xcodeproj -scheme MemesStudio -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$PWD/simulator-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee simulator-build.log
+          APP="$PWD/simulator-build/Build/Products/Debug-iphonesimulator/MemesStudio.app"
+          codesign --force --sign - "$APP"
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,vs in sorted(d.items(),reverse=True) if "iOS" in k for x in vs if "iPhone" in x["name"] and x.get("isAvailable",True)))')
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" "$APP"
+          xcrun simctl launch "$DEVICE" com.sensei.memesstudio | tee simulator-launch.log
+          sleep 5
+          xcrun simctl io "$DEVICE" screenshot staging/Simulator-initial-screen.png
+          xcrun simctl terminate "$DEVICE" com.sensei.memesstudio || true
+          # Run real UI test with an app-owned synthetic fixture; production
+          # Release does not include the debug-only test import control.
+          xcodebuild -project native-app/MemesStudio.xcodeproj -scheme MemesStudio -configuration Debug \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$PWD/simulator-build" \
+            -resultBundlePath "$PWD/simulator-smoke.xcresult" -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- test 2>&1 | tee simulator-ui-test.log
+          grep -q 'TEST SUCCEEDED' simulator-ui-test.log
+          xcrun simctl shutdown "$DEVICE"
+      - name: Release test-passed unsigned IPA to artifacts
+        script: |
+          set -euxo pipefail
+          grep -q 'TEST SUCCEEDED' simulator-ui-test.log
+          unzip -tq staging/MemesStudio-native-development.ipa
+          mkdir -p verified
+          cp staging/MemesStudio-native-development.ipa verified/
+          shasum -a 256 verified/MemesStudio-native-development.ipa | tee verified/IPA.sha256
+    artifacts:
+      - verified/MemesStudio-native-development.ipa
+      - verified/IPA.sha256
+      - native-test.log
+      - device-build.log
+      - simulator-build.log
+      - simulator-launch.log
+      - simulator-ui-test.log
+      - simulator-smoke.xcresult
+      - staging/Simulator-initial-screen.png
