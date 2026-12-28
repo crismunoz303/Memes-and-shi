@@ -61,6 +61,13 @@
       "end": 4
     },
     {
+      "kind": "t5",
+      "name": "wan-t5-layers05-12-and-reference-checkpoint-18032713563.zip",
+      "sha256": "295e77f5c87c4de05153c8c2255eb17230a1336efbb8b544a3040d5205be02df",
+      "start": 5,
+      "end": 12
+    },
+    {
       "kind": "support",
       "name": "wan-support-runtime-18031416263.zip",
       "sha256": "4dcd63d0f79fb90c200090aead12e16ac2424f6aa6d5075bb3361fe0acff634b"
