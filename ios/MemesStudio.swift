@@ -295,9 +295,23 @@ final class VoiceFile {
     @MainActor func start(_ line: String) {
         let synth = AVSpeechSynthesizer(); self.synth=synth
         let u = AVSpeechUtterance(string: line)
-        u.voice = AVSpeechSynthesisVoice(language: "en-US")
-        u.rate = 0.49
-        u.pitchMultiplier = 1.0
+        // Prefer an available enhanced or premium conversational system voice.
+        // Never require an external speech service or a voice download to generate.
+        let voices=AVSpeechSynthesisVoice.speechVoices().filter { $0.language=="en-US" && $0.quality.rawValue>1 }
+        let preferred=["Evan","Nathan","Aaron","Alex","Ava"]
+        let natural=voices.sorted { a,b in
+            if a.quality.rawValue != b.quality.rawValue {return a.quality.rawValue>b.quality.rawValue}
+            let rankA=preferred.firstIndex(where:{a.name.localizedCaseInsensitiveContains($0)}) ?? preferred.count
+            let rankB=preferred.firstIndex(where:{b.name.localizedCaseInsensitiveContains($0)}) ?? preferred.count
+            return rankA<rankB
+        }.first
+        u.voice = natural ?? AVSpeechSynthesisVoice(language:"en-US")
+        let dramatic=line.contains("?") || line.contains("!")
+        u.rate = dramatic ? 0.53:0.55
+        u.pitchMultiplier = dramatic ? 1.04:0.97
+        u.volume=0.95
+        u.preUtteranceDelay=0
+        u.postUtteranceDelay=0
         synth.write(u) { [self] buffer in
             guard let pcm = buffer as? AVAudioPCMBuffer else { return }
             lock.lock()
@@ -345,7 +359,7 @@ enum MovieMaker {
             let audio = try await voice(line, url: temp.appendingPathComponent("voice-\(index).caf"))
             let duration = try await AVURLAsset(url: audio).load(.duration).seconds
             guard duration.isFinite, duration > 0 else { throw StudioError.message("Invalid voice duration.") }
-            let frames = max(1,Int(ceil((duration+0.22)*Double(fps))))
+            let frames = max(1,Int(ceil((duration+0.12)*Double(fps))))
             beats.append(Beat(line: line, audio: audio, seconds: Double(frames)/Double(fps), frames: frames))
             progress(0.14*Double(index+1)/Double(story.lines.count))
         }
@@ -403,7 +417,7 @@ enum MovieMaker {
         let source=dir.appendingPathComponent("original-voice.mp4")
         try await create(story:story,temp:voiceDir,output:source,cancel:token){_ in}
         let duration=try await AVURLAsset(url:source).load(.duration).seconds
-        guard duration>6 && duration<60 else {throw StudioError.message("Smoke test: narration length invalid.")}
+        guard duration>4 && duration<60 else {throw StudioError.message("Smoke test: narration length invalid.")}
         // Fixture captions use known generated speech; source-recognition availability is separately device-dependent.
         var cues:[TimedWord]=[]
         var offset=0.0
@@ -415,7 +429,7 @@ enum MovieMaker {
                 let start=offset+seconds*Double(i)/Double(words.count)
                 cues.append(TimedWord(text:String(w),start:start,end:offset+seconds*Double(i+1)/Double(words.count)))
             }
-            offset+=Double(max(1,Int(ceil((seconds+0.22)*Double(fps)))))/Double(fps)
+            offset+=Double(max(1,Int(ceil((seconds+0.12)*Double(fps)))))/Double(fps)
         }
         let info=ReferenceInfo(duration:duration,labels:["machine"],transcript:story.lines.joined(separator:" "),recognizedText:"",timedWords:cues)
         let (variants,_)=await Writer.generate(info,keepAudio:true)
@@ -749,7 +763,7 @@ final class SceneEngine {
         handTool.isHidden=true
         rightArms[1].addChildNode(glass);glass.position=SCNVector3(0,-0.58,0.11)
         Self.cyl(glass,0,0,0,0.105,0.22,0xeee5cb)
-        let rim=Self.cyl(glass,0,0.10,0,0.11,0.03,0xfff5d9);rim.opacity=0.88
+        let glassRim=Self.cyl(glass,0,0.10,0,0.11,0.03,0xfff5d9);glassRim.opacity=0.88
         glass.isHidden=true
         scene.rootNode.addChildNode(props);props.addChildNode(payload);props.addChildNode(moving)
         camera.camera=SCNCamera();camera.camera?.fieldOfView=46;camera.camera?.zFar=70
@@ -918,7 +932,7 @@ final class SceneEngine {
 @MainActor final class StudioModel: ObservableObject {
     @Published var reference:URL?
     @Published var sourceName="Choose a reference video"
-    @Published var keepAudio=false
+    @Published var keepAudio=true
     @Published var busy=false
     @Published var stage="Ready"
     @Published var progress=0.0
