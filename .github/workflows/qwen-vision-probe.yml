@@ -1,13 +1,5 @@
 name: Qwen native visual inference probe
 on:
-  push:
-    branches: [native-dual-model]
-    paths:
-      - 'native/Package.swift'
-      - 'native/Sources/MemesNative/QwenReferenceAnalyzer.swift'
-      - 'native/Sources/QwenVisionProbe/**'
-      - 'native/Tests/MemesNativeTests/QwenPromptTests.swift'
-      - 'native/scripts/**'
   workflow_dispatch:
 permissions:
   contents: read
